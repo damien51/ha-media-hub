@@ -25,6 +25,10 @@
   <a href="https://github.com/seerr-team/seerr"><img src="https://raw.githubusercontent.com/juju35/ha-media-hub/main/images/overseerr.png" alt="Seerr" height="24"></a>
 </p>
 
+<p align="center"><a href="https://juju35.github.io/ha-media-hub/"><img src="https://img.shields.io/badge/%F0%9F%93%96%20User%20manual-start%20here-2E7D32?style=for-the-badge" alt="User manual — start here" height="36"></a></p>
+
+<p align="center"><b>New to Media Hub?</b> The <a href="https://juju35.github.io/ha-media-hub/">user manual</a> walks you through it: <a href="https://juju35.github.io/ha-media-hub/getting-started.html">getting started</a> · <a href="https://juju35.github.io/ha-media-hub/browsing.html">browsing</a> · <a href="https://juju35.github.io/ha-media-hub/requesting.html">requesting</a> · <a href="https://juju35.github.io/ha-media-hub/administrators.html">for administrators</a> · <a href="https://juju35.github.io/ha-media-hub/troubleshooting.html">troubleshooting</a></p>
+
 Home Assistant integration with a **sidebar panel for your whole media server**: browse what is new and trending, search, open a title's page and **request** it from Seerr in one click; see what is playing (and pause it), what is coming up, what is downloading, and the server's health — without leaving Home Assistant, for the whole household.
 
 [![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=juju35&repository=ha-media-hub&category=integration)
@@ -47,7 +51,7 @@ Home Assistant integration with a **sidebar panel for your whole media server**:
 - **Modular** — each section only shows what Home Assistant has: no Seerr, no carousels (the rest still works); no Tautulli, no transcode figures
 - **For the household** — the panel is open to every user: they browse and request (or only the administrators, an option); approving, declining and the settings stay the administrators'
 - **Each user requests as themselves** — link each Home Assistant user to their Seerr account (Settings tab): their requests follow that account's permissions (auto-approval, limits). A user who is not an administrator never requests as the API key's account (Seerr's administrator, auto-approved)
-- **Parental control** — an **age limit** per user (6+ to 18+): titles rated above it (and adult titles) are hidden from their carousels, search, browsing and people's pages, and can't be requested; the rating of Home Assistant's country first, then the United States'
+- **Parental control** — an **age limit** per user (6+ to 18+): titles rated above it (and adult titles) are hidden from their carousels, search, browsing and people's pages, and can't be requested; the rating of Home Assistant's country first, then the United States'. The Calendar and Downloads tabs, whose titles can't be rated, are hidden from them
 - **Tell the person who asked** — when their request is approved, declined or available, through [Notify Hub](https://github.com/juju35/ha-notify-hub) when it is installed, else straight to their Companion apps
 - **Events for automations** — `media_hub_request_created`, `media_hub_request_approved`, `media_hub_request_declined` and `media_hub_available`
 - **Seerr's webhook** — paste the URL shown in Settings into Seerr: the panel follows each change at once instead of every minute
