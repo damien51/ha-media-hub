@@ -1,0 +1,1149 @@
+// ── Panel ──
+import {
+  MEDIA_HUB_PANEL_VERSION,
+  MHP_ACCENT,
+  MHP_APPS,
+  MHP_FILTERS,
+  MHP_ROWS,
+  MHP_TABS,
+  MHP_TONES,
+  MHP_USER_TABS,
+  mhpBrand,
+  mhpEp,
+  mhpEsc,
+  mhpFill,
+  mhpHue,
+  mhpIcon,
+  mhpImage,
+} from "./base.js";
+import { MHP_AGES, mhxBrowseBar, mhxBrowseResults, mhxEditor, mhxIssues, mhxPerson, mhxQuota, mhxReport } from "./extras.js";
+import { mediaHubPanelFold } from "./fold.js";
+import { MH_PANEL_I18N } from "./i18n/mh-panel-i18n.js";
+import { mediaHubScene } from "./scene.js";
+import { MHP_STYLES } from "./styles.js";
+
+// Contrast (ha-* charter: soft-shadowed cards): the cards stand out from the page and their rows from the cards, in a
+// light theme (deeper soft shadow, rows tinted from the text colour) as in a dark one (cards raised a step with a thin
+// edge). An adopted stylesheet, so it survives every render and comes after the panel's own styles.
+const MHP_CONTRAST_CSS = `:host { --ha-card-box-shadow:0 1px 3px rgba(31,35,40,.10), 0 12px 30px rgba(174,62,201,.14); --secondary-background-color:color-mix(in srgb, var(--primary-text-color, #1f2328) 7%, var(--card-background-color, #fff)); }
+:host(.contrast-dark) { --card-background-color:color-mix(in srgb, #fff 12%, var(--primary-background-color, #111)); --ha-card-background:var(--card-background-color); --secondary-background-color:color-mix(in srgb, #fff 19%, var(--primary-background-color, #111)); --ha-card-box-shadow:inset 0 0 0 1px rgba(255,255,255,.08), 0 10px 26px rgba(0,0,0,.45); }`;
+
+function mhpContrast(el, hass) {
+  el.classList?.toggle("contrast-dark", Boolean(hass?.themes?.darkMode));
+  const root = el.shadowRoot;
+  if (el._contrastSheet || !root) return;
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(MHP_CONTRAST_CSS);
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    el._contrastSheet = sheet;
+  } catch (_err) {
+    // No constructable stylesheet (tests): the panel keeps its own styles
+  }
+}
+
+// A date as the apps give it: a moment ("2026-12-13T21:00:00Z"), or a day alone ("2026-12-13", Radarr's all-day
+// releases), which is that day in the local time zone — not midnight UTC, which is another day or 01:00 elsewhere.
+const MHP_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const mhpDate = (s) => {
+  const m = MHP_DAY.exec(String(s ?? ""));
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
+};
+// Whether a date has a time of day worth showing (a day alone, or a midnight in the source, has none).
+const mhpHasTime = (s) => !!s && !MHP_DAY.test(s) && !/T00:00(:00)?(\.0+)?(Z|[+-]\d{2}:?\d{2})?$/.test(s);
+// The days between two dates' local midnights (0: same day).
+const mhpDayDiff = (a, b) => Math.round((mhpDate(a).setHours(0, 0, 0, 0) - mhpDate(b).setHours(0, 0, 0, 0)) / 86400000);
+// Carousels reloaded this often (Seerr's lists are kept 30 minutes by the integration).
+const MHP_HOME_MS = 30 * 60 * 1000;
+const mhpFormats = new Map();
+const mhpFmt = (lang, opts) => {
+  const key = `${lang}|${JSON.stringify(opts)}`;
+  if (!mhpFormats.has(key)) {
+    try {
+      mhpFormats.set(key, new Intl.DateTimeFormat(lang, opts));
+    } catch (_err) {
+      mhpFormats.set(key, new Intl.DateTimeFormat("en", opts));
+    }
+  }
+  return mhpFormats.get(key);
+};
+// A selector finding a control again once its part is rewritten: its first data-* attributes (data-season="2",
+// data-pick="profile_id", data-act + data-id…).
+const mhpFocusKey = (el) => {
+  const attrs = [...el.attributes].filter((a) => a.name.startsWith("data-")).slice(0, 2);
+  return attrs.length ? `${el.localName}${attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join("")}` : null;
+};
+// A size: one decimal under 100, none above.
+const mhpSize = (v, unit) => (v == null ? "" : `${Number(v) < 100 ? Number(v).toFixed(1) : Math.round(Number(v))} ${unit || ""}`.trim());
+
+export class MediaHubPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._data = null;
+    this._rows = null;
+    this._query = "";
+    this._results = null;
+    this._detail = null;
+    this._draft = {};
+    this._filter = "all";
+    this._busy = new Set();
+    this._done = {};
+    this._confirm = null;
+    this._users = null;
+    this._me = null;
+    this._edit = null;
+    this._confirmDel = null;
+    this._issueFilter = "open";
+    // Home's browse bar: films or series, a genre and/or a platform, the pages read so far.
+    this._browse = { kind: "movie", genre: "", provider: "", page: 1, items: null, more: false, filters: {} };
+    this._tab = new URLSearchParams(location.search).get("tab") || "home";
+    this._parts = new Map();
+    this.shadowRoot.addEventListener("click", (ev) => this._click(ev));
+    this.shadowRoot.addEventListener("input", (ev) => this._input(ev));
+    this.shadowRoot.addEventListener("change", (ev) => this._change(ev));
+    this.shadowRoot.addEventListener("keydown", (ev) => this._key(ev));
+    // A poster that fails to load leaves its coloured place (error events do not bubble: caught on the way down).
+    this.shadowRoot.addEventListener("error", (ev) => ev.target?.localName === "img" && ev.target.remove(), true);
+  }
+
+  set hass(hass) {
+    mhpContrast(this, hass);
+    const first = !this._hass;
+    this._hass = hass;
+    // The pending requests sensor carries the hub's stamp: a new one (something changed on the server) reloads.
+    const id = this._sensor && hass.states[this._sensor]?.attributes?.media_hub ? this._sensor : Object.keys(hass.states).find((k) => k.startsWith("sensor.") && hass.states[k]?.attributes?.media_hub);
+    this._sensor = id || "";
+    const stamp = id ? hass.states[id].attributes.stamp : "";
+    const look = `${!!hass.themes?.darkMode}|${this._lang()}`;
+    if (first || stamp !== this._stamp) {
+      this._stamp = stamp;
+      this._look = look;
+      this._load();
+    } else if (look !== this._look) {
+      this._look = look;
+      this._rows = null;
+      this._render();
+      this._loadHome();
+    }
+  }
+
+  set narrow(value) {
+    if (value === this._narrow) return;
+    this._narrow = value;
+    this._render();
+  }
+
+  connectedCallback() {
+    if (!this._fold && this.shadowRoot?.querySelector?.(".top")) this._attachFold();
+    clearInterval(this._timer);
+    this._timer = setInterval(() => this._load(), 30000);
+    this._onPop =
+      this._onPop ||
+      (() => {
+        const tab = new URLSearchParams(location.search).get("tab");
+        if (this._tabs().includes(tab) && tab !== this._tab) this._setTab(tab, false);
+      });
+    window.addEventListener("popstate", this._onPop);
+  }
+
+  disconnectedCallback() {
+    this._fold?.detach();
+    this._fold = null;
+    clearInterval(this._timer);
+    clearTimeout(this._toastTimer);
+    clearTimeout(this._searchTimer);
+    window.removeEventListener("popstate", this._onPop);
+  }
+
+  _lang() {
+    return String(this._hass?.locale?.language || this._hass?.language || "en");
+  }
+
+  _t() {
+    const raw = this._lang();
+    const lang = MH_PANEL_I18N[raw] ? raw : MH_PANEL_I18N[raw.split("-")[0]] ? raw.split("-")[0] : "en";
+    return Object.assign({}, MH_PANEL_I18N.en, MH_PANEL_I18N[lang]);
+  }
+
+  _admin() {
+    return this._hass?.user?.is_admin !== false;
+  }
+
+  _tabs() {
+    return this._admin() ? MHP_TABS : MHP_USER_TABS;
+  }
+
+  _dark() {
+    return !!this._hass?.themes?.darkMode;
+  }
+
+  async _load() {
+    if (!this._hass) return;
+    try {
+      this._data = await this._hass.callWS({ type: "media_hub/state" });
+      this._error = "";
+    } catch (err) {
+      this._error = err?.message || String(err);
+    }
+    this._render(true);
+    if (this._data?.seerr?.configured && (!this._rows || Date.now() - (this._homeAt || 0) > MHP_HOME_MS)) this._loadHome();
+    if (this._tab === "settings" && !this._users && this._admin()) this._loadUsers();
+    if (this._tab === "requests") this._loadMe();
+    if (this._tab === "home" && this._data?.seerr?.configured && !this._browse.filters[this._browse.kind]) this._loadFilters();
+  }
+
+  async _loadMe() {
+    try {
+      this._me = await this._hass.callWS({ type: "media_hub/me" });
+    } catch (_err) {
+      this._me = null;
+    }
+    this._render();
+  }
+
+  async _loadFilters() {
+    const b = this._browse;
+    const kind = b.kind;
+    b.filters[kind] = b.filters[kind] || {};
+    try {
+      b.filters[kind] = await this._hass.callWS({ type: "media_hub/filters", media_type: kind, language: this._lang() });
+    } catch (_err) {
+      b.filters[kind] = { genres: [], providers: [] };
+    }
+    this._render();
+  }
+
+  async _loadBrowse(more = false) {
+    const b = this._browse;
+    if (!b.genre && !b.provider) {
+      b.items = null;
+      this._render();
+      return;
+    }
+    b.page = more ? b.page + 1 : 1;
+    if (!more) b.items = null;
+    b.loading = true;
+    this._render();
+    const msg = { type: "media_hub/browse", media_type: b.kind, page: b.page, language: this._lang() };
+    if (b.genre) msg.genre = Number(b.genre);
+    if (b.provider) msg.provider = Number(b.provider);
+    const ask = JSON.stringify(msg);
+    b.asked = ask;
+    try {
+      const r = await this._hass.callWS(msg);
+      if (b.asked !== ask) return;
+      const found = r.results || [];
+      b.items = more ? [...(b.items || []), ...found] : found;
+      b.more = found.length >= 10;
+    } catch (_err) {
+      b.items = b.items || [];
+      b.more = false;
+    }
+    b.loading = false;
+    this._render();
+  }
+
+  async _loadHome() {
+    if (!this._hass || !this._data?.seerr?.configured || this._homeLoading) return;
+    this._homeLoading = true;
+    try {
+      this._rows = await this._hass.callWS({ type: "media_hub/home", language: this._lang() });
+      this._homeAt = Date.now();
+    } catch (_err) {
+      this._rows = this._rows || {};
+    }
+    this._homeLoading = false;
+    this._render();
+  }
+
+  async _loadUsers() {
+    try {
+      this._users = await this._hass.callWS({ type: "media_hub/users" });
+    } catch (err) {
+      this._users = { ha: [], seerr: [], error: err?.message || String(err) };
+    }
+    this._render();
+  }
+
+  _setTab(tab, push = true) {
+    if (!this._tabs().includes(tab)) return;
+    this._tab = tab;
+    this._draft = {};
+    this._confirm = null;
+    if (push) {
+      const url = new URL(location.href);
+      url.searchParams.set("tab", tab);
+      history.replaceState(history.state, "", url);
+    }
+    this._render();
+    if (tab === "settings" && !this._users) this._loadUsers();
+    if (tab === "requests") this._loadMe();
+    if (tab === "home" && this._data?.seerr?.configured && !this._browse.filters[this._browse.kind]) this._loadFilters();
+  }
+
+  _toastShow(text) {
+    this._toast = text;
+    this._render();
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      this._toast = "";
+      this._render();
+    }, 2500);
+  }
+
+  async _ws(message, key, done) {
+    if (key) this._busy.add(key);
+    this._render();
+    try {
+      const result = await this._hass.callWS(message);
+      if (key) this._done[key] = done;
+      if (done) this._toastShow(done);
+      return result;
+    } catch (err) {
+      this._toastShow(`${this._t().error}: ${err?.message || err}`);
+      return null;
+    } finally {
+      if (key) this._busy.delete(key);
+      this._render();
+    }
+  }
+
+  // `inside`: opened from the drawer (a similar title, a person's title): Back returns to the page it came from.
+  async _open(type, id, inside = false) {
+    if (!type || !id) return;
+    this._detail = { type, id: Number(id), data: null, seasons: null, options: null, pick: {}, back: inside ? this._detail : null };
+    this._render();
+    const d = this._detail;
+    try {
+      d.data = await this._hass.callWS({ type: "media_hub/details", media_type: type, tmdb_id: Number(id), language: this._lang() });
+    } catch (err) {
+      d.error = err?.message || String(err);
+    }
+    if (this._detail === d) this._render();
+    this.shadowRoot.querySelector(".drawer .x")?.focus({ preventScroll: true });
+    if (!d.data) return;
+    try {
+      const r = await this._hass.callWS({ type: "media_hub/related", media_type: type, tmdb_id: Number(id), language: this._lang() });
+      d.related = r.results || [];
+    } catch (_err) {
+      d.related = [];
+    }
+    if (this._detail === d) this._render();
+  }
+
+  // A person's page in the drawer; Back returns to the title it was opened from.
+  async _openPerson(id) {
+    const det = { personId: Number(id), person: null, back: this._detail };
+    this._detail = det;
+    this._render();
+    try {
+      det.person = await this._hass.callWS({ type: "media_hub/person", person_id: Number(id), language: this._lang() });
+    } catch (err) {
+      det.error = err?.message || String(err);
+    }
+    if (this._detail === det) this._render();
+    const box = this.shadowRoot.querySelector(".drawer");
+    if (box) box.scrollTop = 0;
+  }
+
+  async _sendReport() {
+    const d = this._detail;
+    const r = d?.report;
+    if (!r) return;
+    const t = this._t();
+    if (!String(r.message || "").trim()) {
+      r.error = t.report_empty;
+      this._render();
+      return;
+    }
+    const msg = { type: "media_hub/report", media_type: d.type, tmdb_id: d.id, kind: r.kind, message: r.message.trim() };
+    if (d.type === "tv") {
+      if (r.season) msg.season = Number(r.season);
+      if (r.episode) msg.episode = Number(r.episode);
+    }
+    const ok = await this._ws(msg, `report:${d.id}`, t.report_sent);
+    if (ok && this._detail === d) {
+      d.report = { sent: true };
+      this._render();
+    }
+  }
+
+  async _openEditor(el) {
+    const id = Number(el.dataset.id);
+    const req = (this._data?.requests || []).find((r) => r.id === id);
+    if (!req) return;
+    const ed = { id, type: req.type, tmdb_id: req.tmdb_id, seasons: [...(req.seasons || [])], details: null, options: null,
+      pick: { server_id: req.server_id ?? undefined, profile_id: req.profile_id ?? undefined, root_folder: req.root_folder ?? undefined } };
+    this._edit = ed;
+    this._render();
+    try {
+      [ed.details, ed.options] = await Promise.all([
+        this._hass.callWS({ type: "media_hub/details", media_type: req.type, tmdb_id: req.tmdb_id, language: this._lang() }),
+        this._hass.callWS({ type: "media_hub/request_options", media_type: req.type }),
+      ]);
+    } catch (_err) {
+      ed.details = ed.details || { seasons: [] };
+      ed.options = ed.options || { servers: [] };
+    }
+    if (this._edit === ed) this._render();
+  }
+
+  async _requestOptions() {
+    const d = this._detail;
+    if (!d || d.options) return;
+    d.options = { loading: true };
+    this._render();
+    try {
+      d.options = await this._hass.callWS({ type: "media_hub/request_options", media_type: d.type });
+    } catch (_err) {
+      d.options = { servers: [] };
+    }
+    if (this._detail === d) this._render();
+  }
+
+  async _sendRequest() {
+    const d = this._detail;
+    if (!d?.data) return;
+    const t = this._t();
+    const msg = { type: "media_hub/request", media_type: d.type, tmdb_id: d.id };
+    if (d.type === "tv" && d.seasons?.length) msg.seasons = d.seasons;
+    for (const [k, v] of Object.entries(d.pick || {})) if (v !== "" && v != null) msg[k] = v;
+    const ok = await this._ws(msg, `req:${d.type}:${d.id}`, t.requested_ok);
+    if (ok && this._detail === d) {
+      d.data = { ...d.data, status: "pending" };
+      this._render();
+    }
+  }
+
+  _search(query) {
+    this._query = query;
+    clearTimeout(this._searchTimer);
+    if (!query.trim()) {
+      this._results = null;
+      this._render();
+      return;
+    }
+    this._results = { loading: true, query };
+    this._render();
+    this._searchTimer = setTimeout(async () => {
+      try {
+        const r = await this._hass.callWS({ type: "media_hub/search", query: query.trim(), language: this._lang() });
+        if (this._query === query) this._results = { query, items: r.results || [] };
+      } catch (err) {
+        if (this._query === query) this._results = { query, items: [], error: err?.message || String(err) };
+      }
+      this._render();
+    }, 400);
+  }
+
+  _key(ev) {
+    if (ev.key === "Escape" && this._detail) {
+      this._detail = this._detail.back || null;
+      this._render();
+      return;
+    }
+    if (!ev.target?.classList?.contains("tab")) return;
+    const tabs = this._tabs();
+    const i = tabs.indexOf(this._tab);
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[ev.key];
+    if (next === undefined) return;
+    ev.preventDefault();
+    this._setTab(tabs[(next + tabs.length) % tabs.length]);
+    this.shadowRoot.querySelector(".tab.on")?.focus();
+  }
+
+  _input(ev) {
+    if (ev.target?.id === "q") this._search(ev.target.value);
+    // The report's fields are kept as typed, without redrawing (the field keeps its focus).
+    else if (ev.target?.dataset?.report && this._detail?.report) this._detail.report[ev.target.dataset.report] = ev.target.value;
+  }
+
+  _change(ev) {
+    const el = ev.target;
+    const d = this._detail;
+    if (el.dataset?.season && d) {
+      const n = Number(el.dataset.season);
+      const set = new Set(d.seasons || []);
+      if (el.checked) set.add(n);
+      else set.delete(n);
+      d.seasons = [...set].sort((a, b) => a - b);
+      this._render();
+    } else if (el.dataset?.pick && d) {
+      const key = el.dataset.pick;
+      d.pick[key] = el.type === "checkbox" ? el.checked : key === "root_folder" ? el.value : el.value === "" ? "" : Number(el.value);
+      if (key === "server_id") d.pick = { server_id: d.pick.server_id, is_4k: d.pick.is_4k };
+      this._render();
+    } else if (el.dataset?.browse) {
+      this._browse[el.dataset.browse] = el.value;
+      this._loadBrowse();
+    } else if (el.dataset?.editSeason && this._edit) {
+      const n = Number(el.dataset.editSeason);
+      const set = new Set(this._edit.seasons || []);
+      if (el.checked) set.add(n);
+      else set.delete(n);
+      this._edit.seasons = [...set].sort((a, b) => a - b);
+      this._render();
+    } else if (el.dataset?.edit && this._edit) {
+      const key = el.dataset.edit;
+      this._edit.pick[key] = el.value === "" ? undefined : key === "root_folder" ? el.value : Number(el.value);
+      if (key === "server_id") this._edit.pick = { server_id: this._edit.pick.server_id };
+      this._render();
+    } else if (el.dataset?.opt) {
+      const key = el.dataset.opt;
+      if (key === "age_limits") {
+        const limits = { ...(this._draft.age_limits ?? this._data?.options?.age_limits ?? {}) };
+        if (el.value === "") delete limits[el.dataset.user];
+        else limits[el.dataset.user] = Number(el.value);
+        this._draft.age_limits = limits;
+      } else if (key === "disk_alert_gb") this._draft.disk_alert_gb = Math.max(0, Number(el.value) || 0);
+      else if (key === "users") {
+        const users = { ...(this._draft.users ?? this._data?.options?.users ?? {}) };
+        if (el.value === "") delete users[el.dataset.user];
+        else users[el.dataset.user] = Number(el.value);
+        this._draft.users = users;
+      } else this._draft[key] = key === "upcoming_days" ? Math.max(1, Math.min(30, Number(el.value) || 1)) : el.value;
+      this._syncSave();
+    }
+  }
+
+  _syncSave() {
+    const dirty = Object.keys(this._draft).length > 0;
+    for (const btn of this.shadowRoot.querySelectorAll('[data-act="save"]')) btn.disabled = !dirty;
+  }
+
+  _click(ev) {
+    const el = ev.composedPath().find((n) => n?.dataset?.act);
+    if (el && this._extraClick(el)) return;
+    if (!el) {
+      if (ev.target?.classList?.contains("scrim")) {
+        this._detail = null;
+        this._render();
+      }
+      return;
+    }
+    const t = this._t();
+    const act = el.dataset.act;
+    if (act === "tab") this._setTab(el.dataset.tab);
+    else if (act === "find") {
+      this._setTab("home");
+      this.shadowRoot.querySelector("#q")?.focus();
+    } else if (act === "refresh") this._ws({ type: "media_hub/refresh" }, "refresh").then((r) => r && (this._data = r) && this._render());
+    else if (act === "clear") {
+      this._search("");
+      const q = this.shadowRoot.querySelector("#q");
+      if (q) {
+        q.value = "";
+        q.focus();
+      }
+    } else if (act === "open") this._open(el.dataset.type, el.dataset.id, !!el.closest(".drawer"));
+    else if (act === "close") {
+      this._detail = null;
+      this._render();
+    } else if (act === "scroll") {
+      const row = this.shadowRoot.querySelector(`.strip[data-row="${el.dataset.row}"]`);
+      row?.scrollBy({ left: (el.dataset.dir === "next" ? 1 : -1) * row.clientWidth * 0.8, behavior: "smooth" });
+    } else if (act === "advanced") this._requestOptions();
+    else if (act === "request") this._sendRequest();
+    else if (act === "filter") {
+      this._filter = el.dataset.filter;
+      this._render();
+    } else if (act === "approve") this._ws({ type: "media_hub/moderate", request_id: Number(el.dataset.id), approve: true }, `mod:${el.dataset.id}`, t.approved_ok);
+    else if (act === "decline") {
+      this._confirm = Number(el.dataset.id);
+      this._render();
+    } else if (act === "decline-yes") {
+      const id = this._confirm;
+      this._confirm = null;
+      this._ws({ type: "media_hub/moderate", request_id: id, approve: false }, `mod:${id}`, t.declined_ok);
+    } else if (act === "decline-no") {
+      this._confirm = null;
+      this._render();
+    } else if (act === "playpause") this._hass.callService("media_player", "media_play_pause", { entity_id: el.dataset.player });
+    else if (act === "requests-for") {
+      this._draft.requests_for = el.dataset.value;
+      this._render();
+    } else if (act === "save") {
+      const draft = this._draft;
+      this._draft = {};
+      this._ws({ type: "media_hub/save", ...draft }, "save", t.saved).then(() => this._load());
+    }
+  }
+
+  // The acts of the browse bar, a person's page, a report, the request editor, the issues and the downloads.
+  _extraClick(el) {
+    const t = this._t();
+    const act = el.dataset.act;
+    const d = this._detail;
+    const b = this._browse;
+    if (act === "person") this._openPerson(el.dataset.id);
+    else if (act === "back") {
+      this._detail = d?.back || null;
+      this._render();
+    } else if (act === "report" && d) {
+      d.report = { kind: "video", message: "" };
+      this._render();
+      this.shadowRoot.querySelector('[data-report="message"]')?.focus();
+    } else if (act === "report-kind" && d?.report) {
+      d.report.kind = el.dataset.kind;
+      this._render();
+    } else if (act === "report-cancel" && d) {
+      d.report = null;
+      this._render();
+    } else if (act === "report-send") this._sendReport();
+    else if (act === "browse-kind") {
+      if (b.kind === el.dataset.kind) return true;
+      Object.assign(b, { kind: el.dataset.kind, genre: "", provider: "", items: null });
+      this._render();
+      if (!b.filters[b.kind]) this._loadFilters();
+    } else if (act === "browse-clear") {
+      Object.assign(b, { genre: "", provider: "", items: null });
+      this._render();
+    } else if (act === "browse-more") this._loadBrowse(true);
+    else if (act === "retry") this._ws({ type: "media_hub/manage", request_id: Number(el.dataset.id), action: "retry" }, `mod:${el.dataset.id}`, t.retried_ok);
+    else if (act === "delete") {
+      this._confirmDel = Number(el.dataset.id);
+      this._render();
+    } else if (act === "delete-yes") {
+      const id = this._confirmDel;
+      this._confirmDel = null;
+      this._ws({ type: "media_hub/manage", request_id: id, action: "delete" }, `mod:${id}`, t.deleted_ok);
+    } else if (act === "delete-no") {
+      this._confirmDel = null;
+      this._render();
+    } else if (act === "edit") this._openEditor(el);
+    else if (act === "edit-cancel") {
+      this._edit = null;
+      this._render();
+    } else if (act === "edit-save" && this._edit) {
+      const ed = this._edit;
+      const msg = { type: "media_hub/manage", request_id: ed.id, action: "update", media_type: ed.type };
+      if (ed.type === "tv" && ed.seasons?.length) msg.seasons = ed.seasons;
+      for (const [k, v] of Object.entries(ed.pick)) if (v !== undefined && v !== "") msg[k] = v;
+      this._edit = null;
+      this._ws(msg, `mod:${ed.id}`, t.saved);
+    } else if (act === "issue-filter") {
+      this._issueFilter = el.dataset.filter;
+      this._render();
+    } else if (act === "issue-status") {
+      const resolved = el.dataset.resolved === "true";
+      this._ws({ type: "media_hub/issue_status", issue_id: Number(el.dataset.id), resolved }, `issue:${el.dataset.id}`, resolved ? t.resolved_ok : t.reopened_ok);
+    } else if (act === "torrent") {
+      const start = el.dataset.start === "true";
+      this._ws({ type: "media_hub/torrent", entry_id: el.dataset.entry, torrent_id: Number(el.dataset.id), start }, `torrent:${el.dataset.id}`, start ? t.resumed_ok : t.paused_ok);
+    } else if (act === "notify-set") {
+      this._draft.notify_requester = el.dataset.on === "true";
+      this._render();
+    } else if (act === "copy") {
+      navigator.clipboard?.writeText(el.dataset.text || "").then(() => this._toastShow(t.copied), () => {});
+    } else return false;
+    return true;
+  }
+
+  // Rewrites one part of the page only when its markup changed, keeping where the user was in it: each carousel's
+  // horizontal scroll (by its data-row), the drawer's scroll and the focused field (by its data-* key) — a state
+  // refresh (a stream's progress, every minute) or a season ticked must not throw them back to the start.
+  _set(selector, html) {
+    if (this._parts.get(selector) === html) return;
+    const el = this.shadowRoot.querySelector(selector);
+    if (!el) return;
+    this._parts.set(selector, html);
+    const strips = new Map([...el.querySelectorAll(".strip[data-row]")].map((r) => [r.dataset.row, r.scrollLeft]));
+    const drawer = el.querySelector(".drawer")?.scrollTop || 0;
+    const active = this.shadowRoot.activeElement;
+    const focus = active && el.contains(active) ? mhpFocusKey(active) : null;
+    el.innerHTML = html;
+    for (const r of el.querySelectorAll(".strip[data-row]")) if (strips.get(r.dataset.row)) r.scrollLeft = strips.get(r.dataset.row);
+    const box = el.querySelector(".drawer");
+    if (box && drawer) box.scrollTop = drawer;
+    if (focus) el.querySelector(focus)?.focus({ preventScroll: true });
+  }
+
+  /** The top bar folds on scroll into one bar with the tabs as icon pills (see mediaHubPanelFold). */
+  _attachFold() {
+    this._fold?.detach();
+    this._fold = mediaHubPanelFold(this, {
+      top: ".top",
+      tabs: ".tabbar",
+      tab: ".tab",
+      key: (b) => b.dataset.tab,
+      icons: {
+        home: "mdi:home-outline",
+        requests: "mdi:movie-open-plus-outline",
+        issues: "mdi:alert-circle-outline",
+        calendar: "mdi:calendar-month-outline",
+        downloads: "mdi:download-outline",
+        server: "mdi:server-outline",
+        settings: "mdi:cog",
+      },
+      badge: ".cnt",
+      name: ".top .title",
+      sub: ".top .subtitle",
+      icon: ".top .ico",
+      status: ".top .pill",
+      acts: ".top .btns > *",
+      accent: MHP_ACCENT,
+      menu: () => ({ hass: this._hass, narrow: this._narrow, show: Boolean(this._narrow) }),
+    });
+  }
+
+  // The tab bar scrolls on a narrow screen: the open tab brought into view (once per tab), and a fade on each edge
+  // that has more tabs past it.
+  _tabEdges() {
+    const nav = this.shadowRoot.querySelector(".tabs");
+    if (!nav) return;
+    if (!nav._mhEdges) {
+      nav._mhEdges = () => {
+        const more = nav.scrollWidth - nav.clientWidth;
+        nav.classList.toggle("fade-start", more > 1 && nav.scrollLeft > 1);
+        nav.classList.toggle("fade-end", more > 1 && nav.scrollLeft < more - 1);
+      };
+      nav.addEventListener("scroll", nav._mhEdges, { passive: true });
+      if (window.ResizeObserver) new ResizeObserver(nav._mhEdges).observe(nav);
+    }
+    const on = nav.querySelector(".tab.on");
+    if (on && this._centered !== this._tab) {
+      this._centered = this._tab;
+      const left = on.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
+      nav.scrollLeft = left - (nav.clientWidth - on.offsetWidth) / 2;
+    }
+    nav._mhEdges();
+  }
+
+  _render(fromLoad = false) {
+    if (!this._hass) return;
+    const t = this._t();
+    const d = this._data;
+    const tabs = this._tabs();
+    if (!tabs.includes(this._tab)) this._tab = tabs[0];
+    const dark = this._dark();
+    const counts = d?.counts || {};
+    const playing = (d?.streams?.sessions || []).some((s) => !s.paused) || Number(d?.streams?.tautulli?.count) > 0;
+    if (!this._built) {
+      this._built = true;
+      this.shadowRoot.innerHTML = `<style>${MHP_STYLES}</style>
+        <div class="page">
+          <header class="top"><div class="scene-box"></div><div class="ground"></div><div class="bar"><span class="menu-slot"></span><span class="head"></span><span class="btns"></span></div></header>
+          <div class="tabbar"><nav class="tabs" role="tablist"></nav></div>
+          <main class="wrap"><div class="searchbar" hidden>${mhpIcon("search")}<input id="q" type="search" autocomplete="off"><button type="button" class="x" data-act="clear" hidden>${mhpIcon("close")}</button></div><div class="body"></div></main>
+          <div class="drawer-box"></div>
+          <div class="toast" role="status" aria-live="polite"></div>
+        </div>`;
+    }
+    this.shadowRoot.querySelector(".page").className = `page ${playing ? "tone-play" : "tone-idle"}${dark ? " night" : ""}`;
+    this._set(".scene-box", mediaHubScene({ night: dark, playing }));
+    const subtitle = !d ? "" : [playing ? mhpFill(t.subtitle_playing, { n: counts.streams || 0 }) : t.subtitle_idle, counts.downloads ? mhpFill(t.subtitle_downloads, { n: counts.downloads }) : ""].filter(Boolean).join(" · ");
+    const pending = this._admin() ? Number(counts.pending) || 0 : 0;
+    this._set(
+      ".head",
+      `<span class="ico">${mhpIcon("tv")}</span>
+      <span class="htxt"><span class="title">Media Hub</span><span class="subtitle">${mhpEsc(subtitle)}</span></span>
+      ${pending ? `<span class="pill">${mhpEsc(mhpFill(t.pill_pending, { n: pending }))}</span>` : ""}`,
+    );
+    this._set(
+      ".top .btns",
+      `${d?.seerr?.configured ? `<button class="round" type="button" data-act="find" title="${mhpEsc(t.search)}" aria-label="${mhpEsc(t.search)}">${mhpIcon("search")}</button>` : ""}
+      <button class="round${this._busy.has("refresh") ? " spinning" : ""}" type="button" data-act="refresh" title="${mhpEsc(t.refresh)}" aria-label="${mhpEsc(t.refresh)}">${mhpIcon("refresh")}</button>`,
+    );
+    const openIssues = (d?.issues || []).filter((i) => i.status === "open").length;
+    const badge = { requests: pending, issues: this._admin() ? openIssues : 0, downloads: Number(counts.downloads) || 0 };
+    this._set(
+      ".tabs",
+      tabs
+        .map((tab) => `<button type="button" role="tab" class="tab${tab === this._tab ? " on" : ""}" aria-selected="${tab === this._tab}" tabindex="${tab === this._tab ? 0 : -1}" data-act="tab" data-tab="${tab}">${mhpEsc(t[`tab_${tab}`])}${badge[tab] ? `<span class="cnt">${badge[tab] > 99 ? "99+" : badge[tab]}</span>` : ""}</button>`)
+        .join(""),
+    );
+    this._tabEdges();
+    const body = !d ? `<div class="empty">${mhpEsc(this._error || t.loading)}</div>` : this._tab === "issues" ? mhxIssues(this, d, t) : this[`_${this._tab}`](d, t);
+    // A refresh leaves the Settings form alone while it is being edited (the field typed in keeps its focus).
+    const active = this.shadowRoot.activeElement;
+    const editing = this._tab === "settings" && (Object.keys(this._draft).length > 0 || (active && /^(INPUT|SELECT)$/.test(active.tagName)));
+    if (!(fromLoad && editing)) this._set(".body", body);
+    // The search field is drawn once and never rewritten, so that it keeps its focus and what is typed in it.
+    const bar = this.shadowRoot.querySelector(".searchbar");
+    bar.hidden = !(this._tab === "home" && d?.seerr?.configured);
+    const q = bar.querySelector("#q");
+    q.placeholder = t.search_placeholder;
+    q.setAttribute("aria-label", t.search);
+    if (q.value !== this._query && this.shadowRoot.activeElement !== q) q.value = this._query;
+    const clear = bar.querySelector(".x");
+    clear.hidden = !this._query;
+    clear.setAttribute("aria-label", t.search_clear);
+    this._set(".drawer-box", !this._detail ? "" : "personId" in this._detail ? mhxPerson(this, this._detail, t) : this._drawer(this._detail, t));
+    const toast = this.shadowRoot.querySelector(".toast");
+    toast.textContent = this._toast || "";
+    toast.hidden = !this._toast;
+    const slot = this.shadowRoot.querySelector(".top .menu-slot");
+    let menu = this.shadowRoot.querySelector("ha-menu-button");
+    if (this._narrow) {
+      if (!menu) {
+        menu = document.createElement("ha-menu-button");
+        menu.className = "menu";
+      }
+      if (menu.parentElement !== slot) slot.appendChild(menu);
+      menu.hass = this._hass;
+      menu.narrow = this._narrow;
+    } else if (menu) menu.remove();
+    this._syncSave();
+    if (!this._fold) this._attachFold();
+  }
+
+  // ── Pieces ──
+
+  _tag(status, t) {
+    const tone = MHP_TONES[status] || "idle";
+    return `<span class="tag t-${tone}">${mhpEsc(t[`st_${status}`] || status)}</span>`;
+  }
+
+  // A tag in the tone a table gives a status.
+  _tag2(status, label, tones) {
+    return `<span class="tag t-${tones[status] || "idle"}">${mhpEsc(label || status)}</span>`;
+  }
+
+  _art(item, size, cls) {
+    const [a, b] = mhpHue(item.title || "");
+    const src = mhpImage(item.poster, size);
+    return `<span class="${cls || "art"}" style="--a:${a};--b:${b}">${src ? `<img src="${mhpEsc(src)}" alt="" loading="lazy" decoding="async">` : `<span class="initial">${mhpEsc((item.title || "?").slice(0, 1))}</span>`}</span>`;
+  }
+
+  _poster(item, t) {
+    const kind = item.type === "tv" ? t.series : t.film;
+    const st = item.status && item.status !== "unknown" ? this._tag(item.status, t) : "";
+    return `<button type="button" class="poster" data-act="open" data-type="${mhpEsc(item.type)}" data-id="${mhpEsc(item.id)}" title="${mhpEsc(item.title)}">
+      ${this._art(item, "w342")}${st}
+      <span class="pt">${mhpEsc(item.title)}</span><span class="py">${mhpEsc([item.year, kind].filter(Boolean).join(" · "))}</span>
+    </button>`;
+  }
+
+  _strip(key, title, items, t) {
+    if (!items?.length) return "";
+    return `<section class="row-block">
+      <div class="row-head"><h2>${mhpEsc(title)}</h2>
+        <span class="arrows"><button type="button" class="round sm" data-act="scroll" data-row="${key}" data-dir="prev" aria-label="${mhpEsc(t.previous)}">${mhpIcon("left")}</button>
+        <button type="button" class="round sm" data-act="scroll" data-row="${key}" data-dir="next" aria-label="${mhpEsc(t.next)}">${mhpIcon("right")}</button></span></div>
+      <div class="strip" data-row="${key}">${items.map((i) => this._poster(i, t)).join("")}</div>
+    </section>`;
+  }
+
+  _session(s, t) {
+    const sub = [s.season != null && s.number != null ? mhpEp(s.season, s.number) : "", s.episode, s.device].filter(Boolean).join(" · ");
+    const pct = s.progress == null ? "" : `<span class="prog"><span style="width:${Math.round(s.progress)}%"></span></span>`;
+    return `<div class="session${s.paused ? " paused" : ""}">
+      ${this._art({ title: s.title }, "", "dot-art")}
+      <span class="txt"><span class="nm">${mhpEsc(s.title)}</span><span class="sub">${mhpEsc(sub)}</span>${pct}</span>
+      ${s.controls ? `<button type="button" class="round sm" data-act="playpause" data-player="${mhpEsc(s.player)}" aria-label="${mhpEsc(t.play_pause)}" title="${mhpEsc(t.play_pause)}">${mhpIcon(s.paused ? "play" : "pause")}</button>` : s.paused ? `<span class="tag t-idle">${mhpEsc(t.paused)}</span>` : ""}
+    </div>`;
+  }
+
+  _seerrNote(d, t) {
+    if (!d.seerr?.configured) return `<div class="card note"><span class="nm">${mhpEsc(t.no_seerr_title)}</span><p class="text">${mhpEsc(t.no_seerr_text)}</p></div>`;
+    if (d.seerr.ok === false) return `<div class="card note warn"><p class="text">${mhpEsc(d.seerr.error === "invalid_auth" ? t.seerr_auth : t.seerr_error)}</p></div>`;
+    return "";
+  }
+
+  // ── Tabs ──
+
+  _home(d, t) {
+    const sessions = d.streams?.sessions || [];
+    const playing = sessions.length ? `<section class="row-block"><div class="row-head"><h2>${mhpEsc(t.row_playing)}</h2></div><div class="sessions">${sessions.map((s) => this._session(s, t)).join("")}</div></section>` : "";
+    if (!d.seerr?.configured) return `${this._seerrNote(d, t)}${playing}`;
+    let content;
+    const r = this._results;
+    if (r) {
+      const items = r.items || [];
+      content = r.loading
+        ? `<div class="empty">${mhpEsc(t.searching)}</div>`
+        : items.length
+          ? `<h2>${mhpEsc(mhpFill(t.results_for, { q: r.query }))}</h2><div class="grid">${items.map((i) => this._poster(i, t)).join("")}</div>`
+          : `<div class="empty">${mhpEsc(r.error || mhpFill(t.search_none, { q: r.query }))}</div>`;
+    } else if (this._browse.genre || this._browse.provider) {
+      content = `${mhxBrowseBar(this, t)}${mhxBrowseResults(this, t)}`;
+    } else {
+      const rows = this._rows;
+      content = !rows ? `<div class="empty">${mhpEsc(t.loading)}</div>` : `${playing}${mhxBrowseBar(this, t)}${MHP_ROWS.map((k) => this._strip(k, t[`row_${k}`], rows[k], t)).join("")}`;
+    }
+    return `${this._seerrNote(d, t)}${content}`;
+  }
+
+  _requests(d, t) {
+    if (!d.seerr?.configured) return this._seerrNote(d, t);
+    const list = d.requests || [];
+    const admin = this._admin();
+    // "Mine": the requests of the user's Seerr account (shown once the user has one).
+    const mine = this._me?.seerr_id;
+    const match = (r, f) => f === "all" || (f === "mine" ? mine != null && r.user_id === mine : r.status === f);
+    const chips = MHP_FILTERS.filter((f) => (f !== "mine" || mine != null) && (f !== "failed" || list.some((r) => r.status === "failed")))
+      .map((f) => {
+        const n = list.filter((r) => match(r, f)).length;
+        return `<button type="button" class="chip${this._filter === f ? " on" : ""}" data-act="filter" data-filter="${f}">${mhpEsc(t[`f_${f}`])}<span class="n">${n}</span></button>`;
+      })
+      .join("");
+    const shown = list.filter((r) => match(r, this._filter));
+    const lang = this._lang();
+    const rows = shown
+      .map((r) => {
+        const busy = this._busy.has(`mod:${r.id}`);
+        const done = this._done[`mod:${r.id}`];
+        const when = r.created ? mhpFmt(lang, { day: "numeric", month: "short" }).format(new Date(r.created)) : "";
+        const seasons = r.type === "tv" && r.seasons?.length ? r.seasons.map((n) => mhpFill(t.season_n, { n })).join(", ") : "";
+        const sub = [r.year, r.type === "tv" ? t.series : t.film, seasons, r.is4k ? "4K" : ""].filter(Boolean).join(" · ");
+        let end = this._tag(r.status, t);
+        if (admin && r.status === "pending" && !done) {
+          end =
+            this._confirm === r.id
+              ? `<span class="confirm"><span class="sub">${mhpEsc(mhpFill(t.decline_confirm, { title: r.title }))}</span><button type="button" class="btn danger" data-act="decline-yes">${mhpEsc(t.decline)}</button><button type="button" class="btn" data-act="decline-no">${mhpEsc(t.cancel)}</button></span>`
+              : `<span class="acts"><button type="button" class="btn primary${busy ? " spin" : ""}" data-act="approve" data-id="${r.id}"${busy ? " disabled" : ""}>${mhpIcon("ok")}${mhpEsc(t.approve)}</button><button type="button" class="btn danger" data-act="decline" data-id="${r.id}"${busy ? " disabled" : ""}>${mhpIcon("close")}${mhpEsc(t.decline)}</button></span>`;
+        } else if (done) end = `<span class="tag t-${done === t.approved_ok ? "info" : "bad"}">${mhpEsc(done)}</span>`;
+        // An administrator's other tools: retry a failed request, change or delete any request.
+        let tools = "";
+        if (admin && !done) {
+          tools =
+            this._confirmDel === r.id
+              ? `<span class="confirm"><span class="sub">${mhpEsc(mhpFill(t.delete_confirm, { title: r.title }))}</span><button type="button" class="btn danger" data-act="delete-yes">${mhpEsc(t.delete)}</button><button type="button" class="btn" data-act="delete-no">${mhpEsc(t.cancel)}</button></span>`
+              : `<span class="tools">${r.status === "failed" ? `<button type="button" class="btn primary" data-act="retry" data-id="${r.id}"${busy ? " disabled" : ""}>${mhpIcon("refresh")}${mhpEsc(t.retry)}</button>` : ""}${["pending", "approved", "failed"].includes(r.status) ? `<button type="button" class="round sm" data-act="edit" data-id="${r.id}" aria-label="${mhpEsc(t.edit)}" title="${mhpEsc(t.edit)}">${mhpIcon("edit")}</button>` : ""}<button type="button" class="round sm" data-act="delete" data-id="${r.id}" aria-label="${mhpEsc(t.delete)}" title="${mhpEsc(t.delete)}">${mhpIcon("trash")}</button></span>`;
+        }
+        const editor = this._edit?.id === r.id ? mhxEditor(this, this._edit, t) : "";
+        return `<div class="row r-${MHP_TONES[r.status] || "idle"}${editor ? " editing" : ""}">
+          <button type="button" class="thumb-btn" data-act="open" data-type="${mhpEsc(r.type)}" data-id="${mhpEsc(r.tmdb_id)}" aria-label="${mhpEsc(r.title)}">${this._art(r, "w185", "thumb")}</button>
+          <span class="txt"><span class="nm">${mhpEsc(r.title)}</span><span class="sub">${mhpEsc(sub)}</span></span>
+          <span class="cell">${mhpEsc(r.user)}${when ? ` · ${mhpEsc(when)}` : ""}</span>
+          <span class="ends">${end}${tools}</span>${editor}
+        </div>`;
+      })
+      .join("");
+    const need = d.needs_account ? `<div class="card note warn"><p class="text">${mhpEsc(t.no_account)}</p></div>` : "";
+    return `${this._seerrNote(d, t)}${need}${mhxQuota(this._me, t)}<div class="chips">${chips}</div><div class="list">${rows || `<div class="empty">${mhpEsc(t.no_requests)}</div>`}</div>`;
+  }
+
+  _calendar(d, t) {
+    const items = d.upcoming || [];
+    if (!items.length) return `<div class="empty">${mhpEsc(mhpFill(t.no_upcoming, { n: d.days || 14 }))}</div>`;
+    const lang = this._lang();
+    const now = d.now || new Date().toISOString();
+    const groups = new Map();
+    for (const i of items) {
+      const key = i.date ? mhpDate(i.date).toDateString() : "later";
+      if (!groups.has(key)) groups.set(key, { date: i.date, items: [] });
+      groups.get(key).items.push(i);
+    }
+    const dark = this._dark();
+    return [...groups.values()]
+      .map((g) => {
+        let label = t.later;
+        if (g.date) {
+          const diff = mhpDayDiff(g.date, now);
+          label = diff === 0 ? t.today : diff === 1 ? t.tomorrow : mhpFmt(lang, { weekday: "long", day: "numeric", month: "long" }).format(mhpDate(g.date));
+        }
+        const rows = g.items
+          .map((i) => {
+            const time = mhpHasTime(i.date) ? mhpFmt(lang, { hour: "2-digit", minute: "2-digit" }).format(mhpDate(i.date)) : "";
+            const sub = [mhpEp(i.season, i.number), i.episode].filter(Boolean).join(" · ");
+            return `<div class="row slim"><span class="app"><img src="${mhpEsc(mhpBrand(i.app, dark))}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>
+              <span class="txt"><span class="nm">${mhpEsc(i.title)}</span><span class="sub">${mhpEsc(sub || MHP_APPS[i.app] || i.app)}</span></span>
+              <span class="cell end">${mhpEsc(time)}</span></div>`;
+          })
+          .join("");
+        return `<section class="day"><h2>${mhpEsc(label)}</h2><div class="list">${rows}</div></section>`;
+      })
+      .join("");
+  }
+
+  _downloads(d, t) {
+    const dl = d.downloads || {};
+    const dark = this._dark();
+    const speeds = (dl.speeds || [])
+      .map((s) => `<div class="tile"><span class="n">${mhpEsc(mhpSize(s.value, s.unit))}</span><span class="k">${mhpEsc(`${t.speed} · ${MHP_APPS[s.app] || s.app}`)}</span><span class="badge ${s.value > 0 ? "t-info" : "t-idle"}"></span></div>`)
+      .join("");
+    const rows = (dl.items || [])
+      .map((i) => {
+        const sub = [mhpEp(i.season, i.number), MHP_APPS[i.app] || i.app, i.eta && i.eta !== "None" ? mhpFill(t.eta, { t: i.eta }) : "", i.status].filter(Boolean).join(" · ");
+        const pct = i.progress == null ? "" : `<span class="prog dl"><span style="width:${Math.round(i.progress)}%"></span></span>`;
+        // A Transmission transfer: paused or resumed by an administrator.
+        const ctl =
+          this._admin() && i.entry_id && i.id != null
+            ? `<button type="button" class="round sm" data-act="torrent" data-entry="${mhpEsc(i.entry_id)}" data-id="${mhpEsc(i.id)}" data-start="${!!i.paused}" aria-label="${mhpEsc(i.paused ? t.resume : t.pause)}" title="${mhpEsc(i.paused ? t.resume : t.pause)}"${this._busy.has(`torrent:${i.id}`) ? " disabled" : ""}>${mhpIcon(i.paused ? "play" : "pause")}</button>`
+            : "";
+        return `<div class="row slim${ctl ? " ctl" : ""}"><span class="app"><img src="${mhpEsc(mhpBrand(i.app, dark))}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>
+          <span class="txt"><span class="nm">${mhpEsc(i.title)}</span><span class="sub">${mhpEsc(sub)}</span>${pct}</span>
+          <span class="cell end">${i.paused ? mhpEsc(t.paused) : i.progress == null ? "" : `${Math.round(i.progress)} %`}</span>${ctl}</div>`;
+      })
+      .join("");
+    return `${speeds ? `<div class="tiles">${speeds}</div>` : ""}<div class="list">${rows || `<div class="empty">${mhpEsc(t.no_downloads)}</div>`}</div>`;
+  }
+
+  _server(d, t) {
+    const c = d.counts || {};
+    const disks = d.disks || [];
+    const free = disks.length ? mhpSize(disks.reduce((sum, x) => sum + Number(x.free || 0), 0), disks[0].unit) : "—";
+    const tiles = [
+      ["c_streams", c.streams || 0, c.streams ? "play" : "idle"],
+      ["c_pending", c.pending || 0, c.pending ? "warn" : "idle"],
+      ["c_downloads", c.downloads || 0, c.downloads ? "info" : "idle"],
+      ["c_free", free, "idle"],
+    ]
+      .map(([k, v, tone]) => `<div class="tile t-${tone}"><span class="n">${mhpEsc(v)}</span><span class="k">${mhpEsc(t[k])}</span><span class="badge"></span></div>`)
+      .join("");
+    const st = d.streams || {};
+    const tau = st.tautulli;
+    const users = (st.users || [])
+      .map((u) => {
+        const decision = { direct_play: t.direct_play, direct_stream: t.direct_stream, copy: t.direct_stream, transcode: t.transcode }[u.decision] || u.decision;
+        return `<div class="row slim"><span class="txt"><span class="nm">${mhpEsc(u.title)}</span><span class="sub">${mhpEsc([u.user, u.resolution].filter(Boolean).join(" · "))}</span></span>${decision ? `<span class="tag t-${u.decision === "transcode" ? "warn" : "ok"}">${mhpEsc(decision)}</span>` : ""}</div>`;
+      })
+      .join("");
+    const tauLine = tau
+      ? `<div class="chips">${[
+          ["direct_play", tau.direct_play],
+          ["direct_stream", tau.direct_stream],
+          ["transcode", tau.transcode],
+        ]
+          .filter(([, v]) => v != null)
+          .map(([k, v]) => `<span class="chip static">${mhpEsc(t[k])} <b>${mhpEsc(Math.round(v))}</b></span>`)
+          .join("")}${tau.bandwidth != null ? `<span class="chip static">${mhpEsc(t.bandwidth)} <b>${mhpEsc(mhpSize(tau.bandwidth, tau.bandwidth_unit))}</b></span>` : ""}</div>`
+      : "";
+    const sessions = (st.sessions || []).map((s) => this._session(s, t)).join("");
+    const streams = `<div class="card"><h3>${mhpEsc(t.streams)}</h3>${tauLine}${sessions || users ? `<div class="sessions">${sessions}</div>${users ? `<div class="list">${users}</div>` : ""}` : `<p class="text">${mhpEsc(t.no_streams)}</p>`}</div>`;
+    const diskRows = disks
+      .map((x) => {
+        const used = x.total ? Math.round((1 - x.free / x.total) * 100) : null;
+        const text = x.total ? mhpFill(t.free_of, { free: mhpSize(x.free, x.unit), total: mhpSize(x.total, x.unit) }) : mhpFill(t.free, { free: mhpSize(x.free, x.unit) });
+        const low = (d.low_disks || []).includes(x.path);
+        return `<div class="disk${low ? " low" : ""}"><span class="nm">${mhpEsc(x.path)}${low ? ` <span class="tag t-bad">${mhpEsc(t.low_space)}</span>` : ""}</span><span class="sub">${mhpEsc(text)}</span>${used == null ? "" : `<span class="prog${used > 90 || low ? " full" : ""}"><span style="width:${used}%"></span></span>`}</div>`;
+      })
+      .join("");
+    const dark = this._dark();
+    const libs = (d.libraries || [])
+      .map((l) => `<div class="lib"><span class="app"><img src="${mhpEsc(mhpBrand(l.app, dark))}" alt="" loading="lazy" referrerpolicy="no-referrer"></span><span class="txt"><span class="n">${mhpEsc(l.count)}</span><span class="sub">${mhpEsc(l.name || t[`lib_${l.kind}`] || t.lib_library)}</span></span></div>`)
+      .join("");
+    const svc = [...(d.services || [])];
+    if (d.seerr?.configured) svc.unshift({ domain: "overseerr", name: "Seerr", title: d.seerr.version ? `v${d.seerr.version}` : "", state: d.seerr.ok === false ? "error" : "ok", own: true });
+    const svcRows = svc
+      .map((s) => {
+        const tone = { ok: "ok", retry: "warn", error: "bad" }[s.state] || "idle";
+        return `<div class="row slim"><span class="app"><img src="${mhpEsc(mhpBrand(s.domain, dark))}" alt="" loading="lazy" referrerpolicy="no-referrer"></span><span class="txt"><span class="nm">${mhpEsc(s.name)}</span><span class="sub">${mhpEsc(s.title || "")}</span></span><span class="tag t-${tone}">${mhpEsc(t[`svc_${s.state}`] || s.state)}</span></div>`;
+      })
+      .join("");
+    return `<div class="tiles">${tiles}</div>
+      <div class="cols">
+        <div class="col">${streams}${diskRows ? `<div class="card"><h3>${mhpEsc(t.disks)}</h3>${diskRows}</div>` : ""}</div>
+        <div class="col">${libs ? `<div class="card"><h3>${mhpEsc(t.libraries)}</h3><div class="libs">${libs}</div></div>` : ""}
+          <div class="card"><h3>${mhpEsc(t.services)}</h3><div class="list">${svcRows || `<p class="text">${mhpEsc(t.no_services)}</p>`}</div></div></div>
+      </div>`;
+  }
+
+  _settings(d, t) {
+    const opts = { ...(d.options || {}), ...this._draft };
+    const who = opts.requests_for || "everyone";
+    const radios = ["everyone", "admins"].map((v) => `<button type="button" class="chip${who === v ? " on" : ""}" data-act="requests-for" data-value="${v}">${mhpEsc(t[v === "everyone" ? "req_everyone" : "req_admins"])}</button>`).join("");
+    const u = this._users;
+    const users = opts.users || {};
+    const limits = opts.age_limits || {};
+    // A user's parental limit (administrators have none: they see everything).
+    const ages = (h) =>
+      h.admin
+        ? `<span class="sub">${mhpEsc(t.no_limit)}</span>`
+        : `<select class="sel" data-opt="age_limits" data-user="${mhpEsc(h.id)}" aria-label="${mhpEsc(t.age_limit)}">${MHP_AGES.map((a) => `<option value="${a}"${String(limits[h.id] ?? "") === String(a) ? " selected" : ""}>${mhpEsc(a === "" ? t.no_limit : mhpFill(t.age_n, { n: a }))}</option>`).join("")}</select>`;
+    let mapping = `<p class="text">${mhpEsc(t.loading)}</p>`;
+    if (u && !d.seerr?.configured) mapping = `<p class="text">${mhpEsc(t.no_seerr_text)}</p>`;
+    else if (u) {
+      const choice = (key) =>
+        `<select class="sel" data-opt="users" data-user="${mhpEsc(key)}"><option value="">${mhpEsc(key === "*" ? t.no_one : t.others)}</option>${(u.seerr || []).map((s) => `<option value="${mhpEsc(s.id)}"${Number(users[key]) === s.id ? " selected" : ""}>${mhpEsc(s.name)}</option>`).join("")}</select>`;
+      mapping = `<div class="map"><div class="maprow head"><span></span><span class="sub">${mhpEsc(t.seerr_account)}</span><span class="sub">${mhpEsc(t.age_limit)}</span></div>${(u.ha || []).map((h) => `<div class="maprow"><span class="nm">${mhpEsc(h.name)}</span>${choice(h.id)}${ages(h)}</div>`).join("")}<div class="maprow"><span class="nm">${mhpEsc(t.others)}</span>${choice("*")}<span></span></div></div>`;
+    }
+    return `<div class="cols"><div class="col">
+      <div class="card"><h3>${mhpEsc(t.settings_requests)}</h3><div class="chips">${radios}</div><p class="text">${mhpEsc(t.req_note)}</p></div>
+      <div class="card"><h3>${mhpEsc(t.settings_days)}</h3><input class="num" type="number" min="1" max="30" step="1" data-opt="upcoming_days" value="${mhpEsc(opts.upcoming_days || 14)}"></div>
+      <div class="card"><h3>${mhpEsc(t.settings_notify)}</h3>
+        <div class="chips">${[true, false].map((v) => `<button type="button" class="chip${(opts.notify_requester !== false) === v ? " on" : ""}" data-act="notify-set" data-on="${v}" aria-pressed="${(opts.notify_requester !== false) === v}">${mhpEsc(v ? t.on : t.off)}</button>`).join("")}</div>
+        <p class="text">${mhpEsc(t.notify_note)}</p></div>
+      <div class="card"><h3>${mhpEsc(t.settings_disk)}</h3><span class="inline"><input class="num" type="number" min="0" step="10" data-opt="disk_alert_gb" value="${mhpEsc(opts.disk_alert_gb || 0)}"> GB</span>
+        <p class="text">${mhpEsc(t.disk_note)}</p></div>
+      </div><div class="col wide">
+      <div class="card"><h3>${mhpEsc(t.settings_users)}</h3><p class="text">${mhpEsc(t.users_note)}</p><p class="text">${mhpEsc(t.limits_note)}</p>${mapping}</div>
+      ${d.webhook ? `<div class="card"><h3>${mhpEsc(t.settings_webhook)}</h3><p class="text">${mhpEsc(t.webhook_note)}</p><span class="copyline"><code>${mhpEsc(d.webhook)}</code><button type="button" class="btn" data-act="copy" data-text="${mhpEsc(d.webhook)}">${mhpEsc(t.copy)}</button></span></div>` : ""}
+      </div></div>
+      <div class="actions"><button type="button" class="btn primary" data-act="save"${Object.keys(this._draft).length ? "" : " disabled"}>${mhpEsc(t.save)}</button></div>`;
+  }
+
+  // ── A title's page ──
+
+  _drawer(det, t) {
+    const x = det.data;
+    const head = `${det.back ? `<button type="button" class="round x back-x" data-act="back" aria-label="${mhpEsc(t.back)}">${mhpIcon("left")}</button>` : ""}<button type="button" class="round x" data-act="close" aria-label="${mhpEsc(t.close)}">${mhpIcon("close")}</button>`;
+    if (!x) return `<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true">${head}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
+    const back = mhpImage(x.backdrop, "w780");
+    const meta = [x.year, x.type === "tv" ? t.series : t.film, x.runtime ? mhpFill(t.runtime_min, { n: x.runtime }) : "", x.age != null ? mhpFill(t.age_n, { n: x.age }) : ""].filter(Boolean).join(" · ");
+    const rating = x.rating ? `<span class="rating">${mhpIcon("star")}${mhpEsc(x.rating)}</span>` : "";
+    const genres = (x.genres || []).map((g) => `<span class="chip static">${mhpEsc(g)}</span>`).join("");
+    // Each actor opens their page (their other titles).
+    const cast = (x.cast || [])
+      .slice(0, 8)
+      .map((c) =>
+        c.id
+          ? `<button type="button" class="person" data-act="person" data-id="${mhpEsc(c.id)}"><span class="nm">${mhpEsc(c.name)}</span><span class="sub">${mhpEsc(c.character)}</span></button>`
+          : `<span class="person"><span class="nm">${mhpEsc(c.name)}</span><span class="sub">${mhpEsc(c.character)}</span></span>`,
+      )
+      .join("");
+    // Beyond the user's parental limit: no request.
+    const can = this._data?.can_request && !x.blocked;
+    const key = `req:${det.type}:${det.id}`;
+    const busy = this._busy.has(key);
+    const requested = this._done[key] || ["pending", "approved", "processing"].includes(x.status);
+    let seasons = "";
+    const open = (x.seasons || []).filter((s) => !["available", "partial", "pending", "processing"].includes(s.status));
+    if (det.type === "tv" && x.seasons?.length) {
+      seasons = `<div class="block"><h3>${mhpEsc(t.seasons)}</h3><div class="seasons">${x.seasons
+        .map((s) => {
+          const taken = !open.includes(s);
+          return `<label class="season${taken ? " taken" : ""}"><input type="checkbox" data-season="${s.number}"${taken ? " disabled checked" : (det.seasons || []).includes(s.number) ? " checked" : ""}><span class="nm">${mhpEsc(s.name || mhpFill(t.season_n, { n: s.number }))}</span><span class="sub">${mhpEsc(taken ? t[`st_${s.status}`] || "" : mhpFill(t.episodes_n, { n: s.episodes }))}</span></label>`;
+        })
+        .join("")}</div><p class="text">${mhpEsc(det.seasons?.length ? "" : t.all_seasons)}</p></div>`;
+    }
+    let advanced = "";
+    if (can && this._admin() && !requested && x.status !== "available") {
+      const o = det.options;
+      if (!o) advanced = `<button type="button" class="btn disclose" data-act="advanced" aria-expanded="false">${mhpEsc(t.advanced)}${mhpIcon("down")}</button>`;
+      else if (o.loading) advanced = `<p class="text">${mhpEsc(t.loading)}</p>`;
+      else if (o.servers?.length) {
+        const pick = det.pick || {};
+        const server = o.servers.find((s) => s.id === pick.server_id) || o.servers.find((s) => s.default) || o.servers[0];
+        const sel = (k, label, items, val) => `<label class="field">${mhpEsc(label)}<select class="sel" data-pick="${k}"><option value="">${mhpEsc(t.default)}</option>${items.map((i) => `<option value="${mhpEsc(i.v)}"${String(val ?? "") === String(i.v) ? " selected" : ""}>${mhpEsc(i.l)}</option>`).join("")}</select></label>`;
+        advanced = `<div class="block adv">${sel("server_id", t.server, o.servers.map((s) => ({ v: s.id, l: s.name + (s.is4k ? " (4K)" : "") })), pick.server_id)}
+          ${sel("profile_id", t.quality, (server?.profiles || []).map((p) => ({ v: p.id, l: p.name })), pick.profile_id)}
+          ${sel("root_folder", t.folder, (server?.folders || []).map((f) => ({ v: f.path, l: f.path })), pick.root_folder)}
+          <label class="check"><input type="checkbox" data-pick="is_4k"${pick.is_4k ? " checked" : ""}>${mhpEsc(t.request_4k)}</label></div>`;
+      }
+    }
+    let action = this._tag(x.status, t);
+    if (requested) action = this._tag(this._done[key] ? "pending" : x.status, t);
+    else if (x.blocked) action = `<p class="text">${mhpEsc(t.blocked)}</p>`;
+    else if (this._data?.needs_account && x.status !== "available") action = `<p class="text">${mhpEsc(t.no_account)}</p>`;
+    else if (can && x.status !== "available" && !(det.type === "tv" && x.seasons?.length && !open.length))
+      action = `<button type="button" class="btn primary big${busy ? " spin" : ""}" data-act="request"${busy ? " disabled" : ""}>${mhpIcon("plus")}${mhpEsc(busy ? t.requesting : t.request)}</button>`;
+    return `<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="${mhpEsc(x.title)}">
+      <div class="hero"${back ? ` style="background-image:url('${mhpEsc(back)}')"` : ""}>${head}</div>
+      <div class="dhead">${this._art(x, "w342", "art big")}<div class="dtxt"><h1>${mhpEsc(x.title)}</h1><span class="sub">${mhpEsc(meta)}</span>${rating}</div></div>
+      ${x.tagline ? `<p class="tagline">${mhpEsc(x.tagline)}</p>` : ""}
+      ${genres ? `<div class="chips">${genres}</div>` : ""}
+      <p class="overview">${mhpEsc(x.overview)}</p>
+      ${x.trailer ? `<a class="btn link" href="${mhpEsc(x.trailer)}" target="_blank" rel="noopener noreferrer">${mhpIcon("open")}${mhpEsc(t.trailer)}</a>` : ""}
+      ${cast ? `<div class="block"><h3>${mhpEsc(t.cast)}</h3><div class="cast">${cast}</div></div>` : ""}
+      ${can && !requested ? seasons : ""}${advanced}
+      <div class="dact">${mhxReport(det, t)}<span class="grow"></span>${action}</div>
+      ${det.related?.length ? `<div class="block"><h3>${mhpEsc(t.similar)}</h3><div class="strip small" data-row="related">${det.related.map((i) => this._poster(i, t)).join("")}</div></div>` : ""}
+    </aside>`;
+  }
+}
+
+// Home Assistant paints the custom panel's wrapper (ha-panel-custom) with the page color, as an inline style:
+// make it transparent, so the page background a theme sets (ha-panel-background) shows behind the panel.
+{
+  const connected = MediaHubPanel.prototype.connectedCallback;
+  MediaHubPanel.prototype.connectedCallback = function (...args) {
+    const wrapper = this.parentElement;
+    if (wrapper?.localName === "ha-panel-custom") wrapper.style.backgroundColor = "transparent";
+    return connected?.apply(this, args);
+  };
+}
+MediaHubPanel.version = MEDIA_HUB_PANEL_VERSION;
+if (!customElements.get("media-hub-panel")) customElements.define("media-hub-panel", MediaHubPanel);
