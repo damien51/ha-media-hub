@@ -16,6 +16,7 @@ import {
   mhpIcon,
   mhpImage,
 } from "./base.js";
+import { mhpCalendar, mhpCalendarClick, mhpDate, mhpDayDiff, mhpFmt, mhpPatchCalendar } from "./calendar.js";
 import { MHP_AGES, mhxBrowseBar, mhxBrowseResults, mhxEditor, mhxIssues, mhxPerson, mhxQuota, mhxReport, mhxTrending } from "./extras.js";
 import { mediaHubPanelFold } from "./fold.js";
 import { MH_PANEL_I18N } from "./i18n/mh-panel-i18n.js";
@@ -42,31 +43,8 @@ function mhpContrast(el, hass) {
   }
 }
 
-// A date as the apps give it: a moment ("2026-12-13T21:00:00Z"), or a day alone ("2026-12-13", Radarr's all-day
-// releases), which is that day in the local time zone — not midnight UTC, which is another day or 01:00 elsewhere.
-const MHP_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
-const mhpDate = (s) => {
-  const m = MHP_DAY.exec(String(s ?? ""));
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
-};
-// Whether a date has a time of day worth showing (a day alone, or a midnight in the source, has none).
-const mhpHasTime = (s) => !!s && !MHP_DAY.test(s) && !/T00:00(:00)?(\.0+)?(Z|[+-]\d{2}:?\d{2})?$/.test(s);
-// The days between two dates' local midnights (0: same day).
-const mhpDayDiff = (a, b) => Math.round((mhpDate(a).setHours(0, 0, 0, 0) - mhpDate(b).setHours(0, 0, 0, 0)) / 86400000);
 // Carousels reloaded this often (Seerr's lists are kept 30 minutes by the integration).
 const MHP_HOME_MS = 30 * 60 * 1000;
-const mhpFormats = new Map();
-const mhpFmt = (lang, opts) => {
-  const key = `${lang}|${JSON.stringify(opts)}`;
-  if (!mhpFormats.has(key)) {
-    try {
-      mhpFormats.set(key, new Intl.DateTimeFormat(lang, opts));
-    } catch (_err) {
-      mhpFormats.set(key, new Intl.DateTimeFormat("en", opts));
-    }
-  }
-  return mhpFormats.get(key);
-};
 // A selector finding a control again once its part is rewritten: its first data-* attributes (data-season="2",
 // data-pick="profile_id", data-act + data-id…).
 const mhpFocusKey = (el) => {
@@ -534,7 +512,7 @@ export class MediaHubPanel extends HTMLElement {
         if (el.value === "") delete users[el.dataset.user];
         else users[el.dataset.user] = Number(el.value);
         this._draft.users = users;
-      } else this._draft[key] = key === "upcoming_days" ? Math.max(1, Math.min(30, Number(el.value) || 1)) : el.value;
+      } else this._draft[key] = key === "upcoming_days" ? Math.max(1, Math.min(90, Number(el.value) || 1)) : el.value;
       this._syncSave();
     }
   }
@@ -546,6 +524,14 @@ export class MediaHubPanel extends HTMLElement {
 
   _click(ev) {
     const el = ev.composedPath().find((n) => n?.dataset?.act);
+    if (el?.dataset.act === "calendar") {
+      mhpCalendarClick(this, el.dataset.value);
+      this._render();
+      if (this._cal.view === "week" && /^\d+$/.test(el.dataset.value)) {
+        this.shadowRoot.querySelector('.cal-days [data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
     if (el && this._extraClick(el)) return;
     if (!el) {
       if (ev.target?.classList?.contains("scrim")) {
@@ -693,6 +679,7 @@ export class MediaHubPanel extends HTMLElement {
     const el = this.shadowRoot.querySelector(selector);
     if (!el) return;
     this._parts.set(selector, html);
+    if (selector === ".body" && this._tab === "calendar" && mhpPatchCalendar(el, html)) return;
     const strips = new Map([...el.querySelectorAll(".strip[data-row]")].map((r) => [r.dataset.row, r.scrollLeft]));
     const drawer = el.querySelector(".drawer")?.scrollTop || 0;
     const active = this.shadowRoot.activeElement;
@@ -962,30 +949,7 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   _calendar(d, t) {
-    const items = d.upcoming || [];
-    if (!items.length) return `<div class="empty">${mhpEsc(mhpFill(t.no_upcoming, { n: d.days || 14 }))}</div>`;
-    const lang = this._lang();
-    const now = d.now || new Date().toISOString();
-    const dark = this._dark();
-    return mhpByDay(items)
-      .map((g) => {
-        let label = t.later;
-        if (g.date) {
-          const diff = mhpDayDiff(g.date, now);
-          label = diff === 0 ? t.today : diff === 1 ? t.tomorrow : mhpFmt(lang, { weekday: "long", day: "numeric", month: "long" }).format(mhpDate(g.date));
-        }
-        const rows = g.items
-          .map((i) => {
-            const time = mhpHasTime(i.date) ? mhpFmt(lang, { hour: "2-digit", minute: "2-digit" }).format(mhpDate(i.date)) : "";
-            const sub = [mhpEp(i.season, i.number), i.episode].filter(Boolean).join(" · ");
-            return `<div class="row slim"><span class="app"><img src="${mhpEsc(mhpBrand(i.app, dark))}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>
-              <span class="txt"><span class="nm">${mhpEsc(i.title)}</span><span class="sub">${mhpEsc(sub || MHP_APPS[i.app] || i.app)}</span></span>
-              <span class="cell end">${mhpEsc(time)}</span></div>`;
-          })
-          .join("");
-        return `<section class="day"><h2>${mhpEsc(label)}</h2><div class="list">${rows}</div></section>`;
-      })
-      .join("");
+    return mhpCalendar(this, d, t);
   }
 
   _downloads(d, t) {
@@ -1133,7 +1097,7 @@ export class MediaHubPanel extends HTMLElement {
     }
     return `<div class="cols"><div class="col">
       <div class="card"><h3>${mhpEsc(t.settings_requests)}</h3><div class="chips">${radios}</div><p class="text">${mhpEsc(t.req_note)}</p></div>
-      <div class="card"><h3>${mhpEsc(t.settings_days)}</h3><input class="num" type="number" min="1" max="30" step="1" data-opt="upcoming_days" value="${mhpEsc(opts.upcoming_days || 14)}"></div>
+      <div class="card"><h3>${mhpEsc(t.settings_days)}</h3><input class="num" type="number" min="1" max="90" step="1" data-opt="upcoming_days" value="${mhpEsc(opts.upcoming_days || 14)}"></div>
       <div class="card"><h3>${mhpEsc(t.settings_notify)}</h3>
         <div class="chips">${[true, false].map((v) => `<button type="button" class="chip${(opts.notify_requester !== false) === v ? " on" : ""}" data-act="notify-set" data-on="${v}" aria-pressed="${(opts.notify_requester !== false) === v}">${mhpEsc(v ? t.on : t.off)}</button>`).join("")}</div>
         <p class="text">${mhpEsc(t.notify_note)}</p></div>

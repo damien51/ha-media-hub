@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Deixe vazio para usar o painel sem o Seerr",
           "requests_for": "Aprovar e recusar cabe sempre aos administradores",
-          "upcoming_days": "De 1 a 30"
+          "upcoming_days": "De 1 a 90"
         }
       }
     },

@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Zostaw puste, aby używać panelu bez Seerr",
           "requests_for": "Zatwierdzanie i odrzucanie zawsze należy do administratorów",
-          "upcoming_days": "Od 1 do 30"
+          "upcoming_days": "Od 1 do 90"
         }
       }
     },

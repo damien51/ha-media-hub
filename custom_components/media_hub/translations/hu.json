@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Hagyd üresen, ha Seerr nélkül használod a panelt",
           "requests_for": "A jóváhagyás és az elutasítás mindig a rendszergazdák dolga",
-          "upcoming_days": "1 és 30 között"
+          "upcoming_days": "1 és 90 között"
         }
       }
     },

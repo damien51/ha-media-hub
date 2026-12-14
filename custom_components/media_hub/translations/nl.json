@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Leeg laten om het paneel zonder Seerr te gebruiken",
           "requests_for": "Goedkeuren en afwijzen blijft altijd aan de beheerders",
-          "upcoming_days": "Van 1 tot 30"
+          "upcoming_days": "Van 1 tot 90"
         }
       }
     },

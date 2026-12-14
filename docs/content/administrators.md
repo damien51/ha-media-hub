@@ -31,7 +31,7 @@ Next to each request:
 | Setting | Default | What it does |
 |---|---|---|
 | **Who may request** | Everyone | **Everyone**, or **Administrators only**. Approving and declining stay the administrators' |
-| **Days ahead in Calendar** | 14 | From 1 to 30 |
+| **Days ahead in Calendar** | 14 | From 1 to 90. Enable the Sonarr calendar for more than 30 days. |
 | **Tell the person who asked** | On | A notification when their request is approved, declined or available |
 | **Low disk space alert** | 0 (off) | In GB: under it, a folder shows in red and `binary_sensor.media_hub_low_disk_space` turns on |
 | **Seerr accounts** | none | Each user's Seerr account and age limit |

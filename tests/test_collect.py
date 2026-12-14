@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from types import SimpleNamespace
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -114,6 +117,33 @@ async def test_actions_preferred(hass: HomeAssistant, monkeypatch) -> None:
     assert calls == [{"entry_id": entry.entry_id}]
     assert [(i["title"], i["season"]) for i in items] == [("Mapmakers", 3)]
     assert items[0]["date"] is not None
+
+
+async def test_long_calendar_window(hass: HomeAssistant, monkeypatch) -> None:
+    """Use Sonarr's calendar past day 30 and cap the fallback for a second entry."""
+    calendar = SimpleNamespace(platform="sonarr", entity_id="calendar.series", config_entry_id="first")
+    monkeypatch.setattr(collect, "_entities", lambda *_: [calendar])
+    monkeypatch.setattr(collect, "ARR_APPS", ("sonarr",))
+    monkeypatch.setattr(collect, "_loaded", lambda *_: ["first", "second"])
+    monkeypatch.setattr(type(hass.services), "has_service", lambda _, domain, service: domain == "sonarr")
+    calls = []
+
+    async def action(_, domain, service, data):
+        if domain == "calendar":
+            start = data["start_date_time"]
+            assert data["end_date_time"] == start + timedelta(days=90)
+            events = [
+                {"summary": "North Line - S02E03 - Return", "start": (start + timedelta(days=n)).isoformat()}
+                for n in (-1, 89, 90)
+            ]
+            return {"calendar.series": {"events": events}}
+        calls.append(data)
+        return {}
+
+    monkeypatch.setattr(collect, "_action", action)
+    items = await collect.upcoming(hass, 90)
+    assert calls == [{"entry_id": "second", "days": 30}]
+    assert [(i["title"], i["season"], i["number"], i["episode"]) for i in items] == [("North Line", 2, 3, "Return")]
 
 
 async def test_server(hass: HomeAssistant) -> None:

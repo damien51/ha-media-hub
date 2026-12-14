@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "media_hub"
 TITLE: Final = "Media Hub"
-VERSION: Final = "1.3.0"
+VERSION: Final = "1.4.0"
 
 PANEL_URL: Final = "media-hub"
 PANEL_ICON: Final = "mdi:movie-open-play"
@@ -29,7 +29,7 @@ DEFAULT_DISK_ALERT: Final = 0
 AGE_LIMITS: Final = (0, 6, 10, 12, 14, 16, 18)
 ISSUE_KINDS: Final = {"video": 1, "audio": 2, "subtitles": 3, "other": 4}
 MIN_UPCOMING_DAYS: Final = 1
-MAX_UPCOMING_DAYS: Final = 30
+MAX_UPCOMING_DAYS: Final = 90
 REQUESTS_EVERYONE: Final = "everyone"
 REQUESTS_ADMINS: Final = "admins"
 REQUESTS_FOR: Final = (REQUESTS_EVERYONE, REQUESTS_ADMINS)
