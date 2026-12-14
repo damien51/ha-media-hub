@@ -390,9 +390,7 @@ async def upcoming(hass: HomeAssistant, days: int) -> list[dict[str, Any]]:
         events = ((resp or {}).get(entry.entity_id) or {}).get("events")
         if not isinstance(events, list):
             continue
-        for event in events:
-            if item := _calendar_item(entry.platform, event, start, end):
-                out.append(item)
+        out.extend(item for event in events if (item := _calendar_item(entry.platform, event, start, end)))
         done.add(entry.platform)
         if entry.config_entry_id:
             covered.add(entry.config_entry_id)
