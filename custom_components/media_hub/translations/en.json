@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Leave empty to use the panel without Seerr",
           "requests_for": "Approving and declining are always the administrators'",
-          "upcoming_days": "From 1 to 30"
+          "upcoming_days": "From 1 to 90"
         }
       }
     },

@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Nechte prázdné a používejte panel bez Seerr",
           "requests_for": "Schvalování a zamítání vždy patří správcům",
-          "upcoming_days": "Od 1 do 30"
+          "upcoming_days": "Od 1 do 90"
         }
       }
     },

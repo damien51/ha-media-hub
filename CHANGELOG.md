@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 - 2026-12-14
+
+### Features
+
+- Calendar: switch between Month, Week and a poster-based Agenda, filter by media type and browse up to 90 days (14 by default). The panel remembers the view per user in this browser and looks up missing artwork via Seerr.
+
 ## 1.3.0 - 2026-12-14
 
 ### Features

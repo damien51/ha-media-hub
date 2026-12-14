@@ -10,7 +10,12 @@ subtitle: Calendar, Downloads and Server — what's coming, what's on its way, h
 
 ## Calendar
 
-What Sonarr, Radarr and Lidarr expect in the next days (14 by default), by day: **Today**, **Tomorrow**, then the dates. An episode shows at its airing time, a film or an album on its day.
+What Sonarr, Radarr and Lidarr expect in the next days (14 by default). **Month** opens on larger screens, **Week** on phones. **Agenda** shows a chronological poster grid with the date and available time on each card. Undated releases appear last, marked **Later**. Your choice of view is saved for your user in this browser.
+
+> [!EXAMPLE]
+> Select **Week** to see all seven days side by side. On small screens, tap a date above the list to reach its releases. Choose **Series** to see the episodes and their airing times without leaving the week. **Today** returns to the current date. **All** clears the media filter.
+
+Dimmed dates are outside the available period. In **Month**, weeks outside this period take less space on large screens. Each day shows up to two posters and a count of additional releases. The calendar reuses artwork from requests and Home, then looks up missing film and series posters through Seerr when configured. An icon and a short title stand in for missing or ambiguous artwork.
 
 ![The Calendar tab](shot:calendar|700)
 

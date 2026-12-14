@@ -45,7 +45,7 @@ Home Assistant integration with a **sidebar panel for your whole media server**:
 - **Advanced request** (administrators) — the Radarr / Sonarr server, the quality profile, the root folder and 4K, as Seerr offers them
 - **Requests** — every request with who asked and when, filtered by status or **Mine**, with the user's **quota** left; administrators **approve** or **decline** (asked first), **edit** a pending request (seasons, server, quality profile, root folder), **retry** a failed one or **delete** one right in the list
 - **Issues** — the problems reported, open or resolved; administrators **resolve** or **reopen** them
-- **Calendar** — the episodes, films and albums coming up in the next days (14 by default), by day and time
+- **Calendar** — browse up to 90 days (14 by default) by month, week or poster agenda. Filter films, series and music. Artwork comes from matching requests, Home and Seerr search.
 - **Downloads** — the Sonarr / Radarr / Lidarr queues and the active transfers of qBittorrent and Transmission, with their progress and time left, and the clients' download speeds; administrators **pause** and **resume** Transmission transfers
 - **Recent history** (administrators) — under the queue, the last 50 jobs SABnzbd and NZBGet finished (their history and SABnzbd's archive merged), by day: name, time, size, **Completed** or **Failed** with the reason, a **N failed** count, the first 10 then **Show more**
 - **Server** — four counters (streams, pending requests, downloads, free space), the streams with Tautulli's direct play / direct stream / transcode and bandwidth, the storage of each folder, the libraries' counts and whether each integration is connected; a folder under the **low disk space** threshold is shown in red
@@ -118,14 +118,14 @@ Copy `custom_components/media_hub/` to `/config/custom_components/media_hub/`, t
 
 **Settings → Devices and services → Add integration → Media Hub**. Enter Seerr's address (`http://192.168.1.10:5055`) and API key — or leave both empty to set Seerr up later: the panel then shows what is playing, coming up and downloading.
 
-**Configure** (options): Seerr's address, API key and certificate check, who may request (**Everyone** or **Administrators only**) and the days ahead in the Calendar tab (1 to 30, default 14).
+**Configure** (options): Seerr's address, API key and certificate check, who may request (**Everyone** or **Administrators only**) and the days ahead in the Calendar tab (1 to 90, default 14). Beyond 30 days, Sonarr needs its Home Assistant calendar enabled. Availability depends on each source.
 
 ### The Settings tab (administrators)
 
 | Setting | Default | Description |
 |---|---|---|
 | Who may request | Everyone | Everyone, or the administrators only. Approving and declining are always the administrators' |
-| Days ahead in Calendar | `14` | 1 to 30 |
+| Days ahead in Calendar | `14` | 1 to 90 |
 | Seerr accounts | none | Each Home Assistant user's Seerr account: their requests are made for it, with its own permissions (auto-approval, limits). **Everyone else** is the account of the users left unlinked; with no one there, they can't request (the panel tells them to ask an administrator). Administrators can always request — as the API key's account when unlinked |
 | Age limit | No limit | Per user who is not an administrator: 6+, 10+, 12+, 14+, 16+ or 18+. Titles with no known rating stay visible |
 | Tell the person who asked | On | Notifies the user linked to the request's Seerr account when it is approved, declined or available |

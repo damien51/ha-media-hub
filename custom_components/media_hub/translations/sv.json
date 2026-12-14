@@ -40,7 +40,7 @@
         "data_description": {
           "seerr_url": "Lämna tomt för att använda panelen utan Seerr",
           "requests_for": "Att godkänna och avböja är alltid administratörernas sak",
-          "upcoming_days": "Från 1 till 30"
+          "upcoming_days": "Från 1 till 90"
         }
       }
     },

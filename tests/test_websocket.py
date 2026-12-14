@@ -81,12 +81,13 @@ async def test_moderate_and_save(hass: HomeAssistant, aioclient_mock, hass_ws_cl
     posts = [str(c[1]) for c in aioclient_mock.mock_calls if c[0] == "POST"]
     assert posts[-2].endswith("/request/42/approve") and posts[-1].endswith("/request/42/decline")
     saved = await _ws(
-        client, type="media_hub/save", requests_for="admins", upcoming_days=21, users={"u1": 3, "u2": None}
+        client, type="media_hub/save", requests_for="admins", upcoming_days=90, users={"u1": 3, "u2": None}
     )
     assert saved["success"]
     await hass.async_block_till_done()
     assert entry.options[CONF_REQUESTS] == "admins" and entry.options[CONF_USERS] == {"u1": 3}
-    assert (await _ws(client, type="media_hub/state"))["result"]["days"] == 21
+    assert (await _ws(client, type="media_hub/state"))["result"]["days"] == 90
+    assert not (await _ws(client, type="media_hub/save", upcoming_days=91))["success"]
 
 
 async def test_without_seerr(hass: HomeAssistant, hass_ws_client) -> None:

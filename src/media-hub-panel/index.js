@@ -7,4 +7,5 @@ import "./fold.js";
 import "./scene.js";
 import "./styles.js";
 import "./extras.js";
+import "./calendar.js";
 import "./panel.js";

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntryState
@@ -28,6 +28,7 @@ _PERCENT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%?\s*$")
 # Sonarr's and Lidarr's disk space attributes: "123.45/931.51GB (13.25%)".
 _DISK = re.compile(r"^\s*([\d.]+)\s*/\s*([\d.]+)\s*([KMGTP]i?B)", re.IGNORECASE)
 _SXXEXX = re.compile(r"S(\d{1,3})E(\d{1,4})", re.IGNORECASE)
+_SONARR_ACTION_DAYS = 30
 _HHMMSS = re.compile(r"^\s*(\d+):(\d{2}):(\d{2})\s*$")
 # qBittorrent's "unknown" time left: 8 640 000 s (100 days), shown by Home Assistant as 2400:00:00.
 _ETA_UNKNOWN = 8_640_000
@@ -315,48 +316,88 @@ def _from_attributes(hass: HomeAssistant, apps: tuple[str, ...], pattern: re.Pat
     return out
 
 
+def _calendar_item(app: str, event: dict[str, Any], start: datetime, end: datetime) -> dict[str, Any] | None:
+    """Some calendars return additional release dates outside the requested window."""
+    raw = event.get("start")
+    if not isinstance(raw, str):
+        return None
+    if len(raw) == 10:
+        day = dt_util.parse_date(raw)
+        if not day or not start.date() <= day < end.date():
+            return None
+    else:
+        when = dt_util.parse_datetime(raw)
+        if not when or not start <= dt_util.as_local(when) < end:
+            return None
+    title = event.get("summary") or ""
+    episode = ""
+    season = number = None
+    if app == "sonarr" and (match := _SXXEXX.search(title)):
+        season, number = map(int, match.groups())
+        episode = title[match.end() :].lstrip(" -·")
+        title = title[: match.start()].rstrip(" -·") or title
+    return {
+        "app": app,
+        "kind": "upcoming",
+        "title": title,
+        "episode": episode,
+        "season": season,
+        "number": number,
+        "date": raw,
+        "progress": None,
+        "status": "",
+        "eta": None,
+    }
+
+
 async def upcoming(hass: HomeAssistant, days: int) -> list[dict[str, Any]]:
     """The episodes, films and albums coming up in the next `days`: the apps' get_upcoming actions where Home
     Assistant has them, the calendars of those apps (Radarr's), else what the sensors list."""
     out: list[dict[str, Any]] = []
     done: set[str] = set()
+    start = dt_util.start_of_local_day()
+    end = start + timedelta(days=days)
+    calendars = _entities(hass, ARR_APPS, "calendar")
+    # Sonarr's action accepts at most 30 days and has no offset. For longer
+    # windows prefer its calendar, falling back to the action on failure.
+    covered: set[str] = set()
+    long_window = days > _SONARR_ACTION_DAYS
+
+    async def read_action(app: str, entry_id: str) -> None:
+        data: dict[str, Any] = {"entry_id": entry_id}
+        if app == "sonarr":
+            data["days"] = min(days, _SONARR_ACTION_DAYS)
+        resp = await _action(hass, app, "get_upcoming", data)
+        if resp is not None:
+            out.extend(items_of(resp, "upcoming", app))
+            done.add(app)
+            covered.add(entry_id)
+
     for app in ARR_APPS:
-        if not hass.services.has_service(app, "get_upcoming"):
+        if (app == "sonarr" and long_window) or not hass.services.has_service(app, "get_upcoming"):
             continue
         for entry_id in _loaded(hass, app):
-            data: dict[str, Any] = {"entry_id": entry_id}
-            if app == "sonarr":
-                data["days"] = days
-            resp = await _action(hass, app, "get_upcoming", data)
-            if resp is not None:
-                out.extend(items_of(resp, "upcoming", app))
-                done.add(app)
-    now = dt_util.now()
-    for entry in _entities(hass, ARR_APPS, "calendar"):
-        if entry.platform in done:
+            await read_action(app, entry_id)
+    for entry in calendars:
+        if entry.config_entry_id in covered:
             continue
         resp = await _action(
             hass,
             "calendar",
             "get_events",
-            {"entity_id": entry.entity_id, "start_date_time": now, "end_date_time": now + timedelta(days=days)},
+            {"entity_id": entry.entity_id, "start_date_time": start, "end_date_time": end},
         )
-        out.extend(
-            {
-                "app": entry.platform,
-                "kind": "upcoming",
-                "title": event.get("summary") or "",
-                "episode": "",
-                "season": None,
-                "number": None,
-                "date": event.get("start"),
-                "progress": None,
-                "status": "",
-                "eta": None,
-            }
-            for event in ((resp or {}).get(entry.entity_id) or {}).get("events", [])
-        )
+        events = ((resp or {}).get(entry.entity_id) or {}).get("events")
+        if not isinstance(events, list):
+            continue
+        out.extend(item for event in events if (item := _calendar_item(entry.platform, event, start, end)))
         done.add(entry.platform)
+        if entry.config_entry_id:
+            covered.add(entry.config_entry_id)
+    if long_window and hass.services.has_service("sonarr", "get_upcoming"):
+        for entry_id in _loaded(hass, "sonarr"):
+            if entry_id not in covered:
+                await read_action("sonarr", entry_id)
     rest = tuple(a for a in ARR_APPS if a not in done)
     if rest:
         out.extend(_from_attributes(hass, rest, re.compile(r"upcoming"), "upcoming"))
