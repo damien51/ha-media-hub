@@ -83,7 +83,7 @@ export var MHP_STYLES = `
   .art .score { position: absolute; bottom: 7px; right: 7px; display: inline-flex; align-items: center; gap: 3px; border-radius: 999px;
     padding: 3px 8px 3px 6px; font-size: 11px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55);
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-  .art .score svg { width: 12px; height: 12px; fill: var(--warning-color, #ffb300); }
+  .art .score svg { width: 12px; height: 12px; fill: #ffe100; }
   .art .initial { font-size: 34px; font-weight: 700; color: rgba(255,255,255,.85); }
   .poster:hover .art { transform: translateY(-2px); transition: transform .15s; }
   .poster > .tag { position: absolute; left: 8px; top: 8px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
