@@ -15,6 +15,7 @@ from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
@@ -24,6 +25,7 @@ from . import announce, collect, history
 from .const import (
     BROWSE_MAX_PAGE,
     BROWSE_RATED_VOTES,
+    BROWSE_RATING_VOTES,
     BROWSE_RECENT_VOTES,
     BROWSE_TRENDING,
     BROWSE_WINDOW_DAYS,
@@ -48,6 +50,7 @@ from .const import (
     MIN_UPCOMING_DAYS,
     PLAYERS,
     REFRESH_SECONDS,
+    REPAIR_SEERR_AUTH,
     REQUESTS_EVERYONE,
     SIGNAL_UPDATED,
     VERSION,
@@ -125,6 +128,7 @@ class MediaHub:
 
     def _build_client(self) -> None:
         self._settings = self._client_settings()
+        self._previous = None  # another Seerr: its requests are not new, nothing to compare them with
         opts = self.options
         url, key = str(opts.get(CONF_SEERR_URL) or ""), str(opts.get(CONF_SEERR_KEY) or "")
         if not url or not key:
@@ -168,6 +172,7 @@ class MediaHub:
         if self._pending_streams:
             self._pending_streams()
             self._pending_streams = None
+        ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
 
     @callback
     def _on_state_changed(self, event: Event) -> None:
@@ -199,7 +204,9 @@ class MediaHub:
             self._update_stamp()
 
     def _update_stamp(self) -> None:
-        digest = hashlib.sha1(json.dumps(self.data, sort_keys=True, default=str).encode(), usedforsecurity=False)
+        # What the entities and the panel show: the state read, whether Seerr answers, the disk alert's threshold.
+        shown = json.dumps([self.data, self.seerr, self.disk_alert], sort_keys=True, default=str)
+        digest = hashlib.sha1(shown.encode(), usedforsecurity=False)
         stamp = digest.hexdigest()[:12]
         if stamp != self.stamp:
             self.stamp = stamp
@@ -230,6 +237,7 @@ class MediaHub:
         async with self._lock:
             self._refreshed = time.monotonic()
             hass = self.hass
+            client = self.client
             data: dict[str, Any] = {}
             readers = {
                 "streams": lambda: collect.streams(hass),
@@ -270,7 +278,8 @@ class MediaHub:
                     data[name] = value
             data["issues"] = await self._issues()
             self.data = data
-            self._announce(data["requests"])
+            if client is self.client:  # else Seerr's settings changed meanwhile: these are the former one's
+                self._announce(data["requests"])
             self._update_stamp()
 
     def _request_of(self, request_id: int) -> dict[str, Any] | None:
@@ -297,8 +306,8 @@ class MediaHub:
 
     def _announce(self, requests: list[dict[str, Any]]) -> None:
         """Fire the events of what changed since the last read, and tell the people who asked."""
-        if not self.seerr.get("ok") and self.client is not None:
-            return  # Seerr unreachable: the old list was kept, nothing to compare
+        if self.client is None or not self.seerr.get("ok"):
+            return  # no Seerr, or unreachable (the old list was kept): nothing to compare
         if self._previous is not None:
             self._forget_changed(self._previous, requests)
         found = announce.changes(self._previous, requests)
@@ -316,7 +325,9 @@ class MediaHub:
         return [ha for ha, sid in users.items() if ha != OTHERS and sid not in (None, "") and str(sid) == str(seerr_id)]
 
     async def _issues(self) -> list[dict[str, Any]]:
-        if self.client is None or not self.seerr.get("ok"):
+        if self.client is None:
+            return []
+        if not self.seerr.get("ok"):
             return self.data.get("issues", [])
         try:
             return await self.client.issues(self.hass.config.language)
@@ -326,6 +337,7 @@ class MediaHub:
 
     async def _requests(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
         if self.client is None:
+            ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return [], {}
         try:
             items, counts = await asyncio.gather(
@@ -335,9 +347,18 @@ class MediaHub:
                 status = await self.client.status()
                 self.seerr["version"] = status.get("version")
             self.seerr.update({"ok": True, "error": None})
+            ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return items, counts
         except SeerrAuthError:
             self.seerr.update({"ok": False, "error": "invalid_auth"})
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                REPAIR_SEERR_AUTH,
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key=REPAIR_SEERR_AUTH,
+            )
         except SeerrError as err:
             self.seerr.update({"ok": False, "error": "cannot_connect"})
             _LOGGER.debug("Seerr unreachable: %s", err)
@@ -361,6 +382,21 @@ class MediaHub:
     @property
     def downloading(self) -> int:
         return len((self.data.get("downloads") or {}).get("items") or [])
+
+    @property
+    def open_issues(self) -> int:
+        return sum(i.get("status") == "open" for i in self.data.get("issues") or [])
+
+    @property
+    def problem_services(self) -> list[str]:
+        bad = [
+            str(s.get("name") or s.get("domain"))
+            for s in self.data.get("services") or []
+            if s.get("state") == "error" or s.get("retrying")
+        ]
+        if self.seerr.get("configured") and self.seerr.get("ok") is False:
+            bad.append("Seerr")
+        return bad
 
     @property
     def disk_alert(self) -> float:
@@ -429,13 +465,15 @@ class MediaHub:
         return out
 
     async def async_state(self, *, admin: bool, user_id: str | None = None) -> dict[str, Any]:
-        """The panel's state; for someone with an age limit, without the requests, problems and coming titles
-        beyond it (the other people's requests would show their posters)."""
+        """The panel's state; for someone with an age limit, without the requests and problems beyond it (the other
+        people's requests would show their posters), nor what can't be rated: what is playing, coming or downloading."""
         out = self.state(admin=admin, user_id=user_id)
         limit = out["age_limit"]
         if limit is None:
             return out
-        # What the *arr apps and the download clients name can't be rated (no TMDB id): left out.
+        # What the players, the *arr apps and the download clients name can't be rated (no TMDB id): left out.
+        out["streams"] = {"sessions": [], "tautulli": None, "users": []}
+        out["counts"] = {**out["counts"], "streams": 0}
         out["upcoming"] = []
         out["downloads"] = {**(out.get("downloads") or {}), "items": []}
         if self.client is None:
@@ -539,6 +577,7 @@ class MediaHub:
                 "trailer": None,
                 "media_url": None,
                 "play_ids": {},
+                "collection": None,
             }
         return {**info, "age": age, "blocked": False}
 
@@ -546,6 +585,13 @@ class MediaHub:
         if media_type not in MEDIA_TYPES:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="bad_media_type")
         return await self._filter(await self._seerr().related(media_type, tmdb_id, language), limit, language)
+
+    async def collection(self, collection_id: int, language: str | None, limit: int | None = None) -> dict[str, Any]:
+        try:
+            info = await self._seerr().collection(collection_id, language)
+        except SeerrError as err:
+            raise HomeAssistantError(str(err)) from err
+        return {**info, "parts": await self._filter(info["parts"], limit, language)}
 
     async def person(self, person_id: int, language: str | None, limit: int | None = None) -> dict[str, Any]:
         try:
@@ -573,6 +619,8 @@ class MediaHub:
         ranking: str = "popular",
         genre: int | None,
         provider: int | None,
+        decade: int | None = None,
+        min_rating: int | None = None,
         page: int,
         language: str | None,
         limit: int | None = None,
@@ -592,6 +640,15 @@ class MediaHub:
             if provider:
                 params.update({"watchProviders": provider, "watchRegion": self.region})
             params.update(self._ranking(ranking, movie))
+            if min_rating and ranking != "upcoming":  # nobody has voted yet for a title not out
+                params["voteAverageGte"] = min_rating
+                params.setdefault("voteCountGte", BROWSE_RATING_VOTES)
+            if decade and ranking not in ("recent", "upcoming"):
+                field = "primaryReleaseDate" if movie else "firstAirDate"
+                if decade > 1970:
+                    params[f"{field}Gte"] = f"{decade}-01-01"
+                if decade < 2020:
+                    params[f"{field}Lte"] = f"{decade + 9}-12-31"
         try:
             found, pages = await self._seerr().lists_page(path, params, media_type, language)
         except SeerrError as err:

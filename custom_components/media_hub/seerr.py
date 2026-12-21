@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 import aiohttp
+from homeassistant.util.json import json_loads
 
 from .const import (
     CAROUSEL_SIZE,
@@ -57,6 +58,17 @@ def lang_of(language: str | None) -> str:
     if raw == "sr-Latn":
         return "sr"
     return raw if len(raw) <= 5 else raw[:2]
+
+
+async def _reason(resp: aiohttp.ClientResponse) -> str:
+    """Why Seerr refused, in its own words ("Movie Quota exceeded. (HTTP 403)"), else the HTTP status alone."""
+    code = f"HTTP {resp.status}"
+    try:
+        body = json_loads(await resp.text())
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return code
+    text = (body.get("message") or body.get("error")) if isinstance(body, dict) else None
+    return f"{text[:200]} ({code})" if isinstance(text, str) and text else code
 
 
 def _year(item: dict[str, Any]) -> int | None:
@@ -169,6 +181,11 @@ def details_of(media_type: str, data: dict[str, Any]) -> dict[str, Any]:
             "media_id": info.get("id"),
             "certifications": certifications_of(data),
             "adult": bool(data.get("adult")),
+            "collection": (
+                {"id": col["id"], "name": col.get("name") or ""}
+                if isinstance(col := data.get("collection"), dict) and col.get("id")
+                else None
+            ),
         }
     )
     return out
@@ -217,16 +234,16 @@ class SeerrClient:
                 ssl=self._ssl,
                 timeout=TIMEOUT,
             ) as resp:
-                if resp.status in (401, 403):
-                    raise SeerrAuthError(f"HTTP {resp.status}")
                 if resp.status >= 400:
-                    text = (await resp.text())[:200]
-                    raise SeerrError(f"HTTP {resp.status}: {text}")
+                    refused = resp.status in (401, 403)
+                    raise (SeerrAuthError if refused else SeerrError)(await _reason(resp))
                 if resp.status == 204:
                     return None
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeerrError(str(err) or type(err).__name__) from err
+        except ValueError as err:  # not JSON: a proxy's sign-in page, another server at this address
+            raise SeerrError("The answer is not Seerr's (not JSON)") from err
 
     async def _cached(self, key: str, ttl: float, fetch: Any) -> Any:
         now = time.monotonic()
@@ -340,6 +357,9 @@ class SeerrClient:
                 status = "available"
             elif status == "approved" and media_status in ("processing", "partial"):
                 status = "processing"
+            elif status == "completed" and media_status != "deleted":
+                # Seerr closes a request once everything asked is there ("completed" stays for a title removed since).
+                status = "available"
             return {
                 "id": req.get("id"),
                 "status": status,
@@ -445,6 +465,22 @@ class SeerrClient:
             if found:
                 return found[:CAROUSEL_SIZE]
         return []
+
+    async def collection(self, collection_id: int, language: str | None = None) -> dict[str, Any]:
+        """A movie collection (saga): id, name and its films in release order."""
+        lang = lang_of(language)
+
+        async def fetch() -> dict[str, Any]:
+            data = await self._call("GET", f"/collection/{int(collection_id)}", params={"language": lang}) or {}
+            parts = [
+                title_of({"mediaType": "movie", **p})
+                for p in data.get("parts") or []
+                if not p.get("adult") and p.get("id")
+            ]
+            parts.sort(key=lambda p: (p["year"] is None, p["year"] or 0))
+            return {"id": data.get("id") or int(collection_id), "name": data.get("name") or "", "parts": parts}
+
+        return await self._cached(f"collection:{int(collection_id)}:{lang}", DETAILS_TTL, fetch)
 
     async def person(self, person_id: int, language: str | None) -> dict[str, Any]:
         """A person: name, photo, biography and the titles they played in (or made), most popular first."""

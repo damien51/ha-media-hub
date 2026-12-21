@@ -63,6 +63,8 @@ const mhpByDay = (items) => {
 };
 // The download history's first rows; the rest behind "Show more".
 const MHP_HISTORY_FIRST = 10;
+// The pages read after the ones shown, to find an available title for "Surprise me".
+const MHP_SURPRISE_PAGES = 4;
 // A size in bytes, in base 1024 (KiB / MiB / GiB with 2 / 1 / 0 decimals).
 const mhpBytes = (b) => {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -110,13 +112,16 @@ export class MediaHubPanel extends HTMLElement {
     this._confirmDel = null;
     this._issueFilter = "open";
     // Home's browse bar: films or series, a genre and/or a platform, the pages read so far.
-    this._browse = { kind: "movie", ranking: "popular", genre: "", provider: "", page: 1, items: null, more: false, filters: {} };
+    this._browse = { kind: "movie", ranking: "popular", genre: "", provider: "", decade: "", min_rating: "", page: 1, items: null, more: false, filters: {} };
     this._tab = new URLSearchParams(location.search).get("tab") || "home";
     this._parts = new Map();
     this.shadowRoot.addEventListener("click", (ev) => this._click(ev));
     this.shadowRoot.addEventListener("input", (ev) => this._input(ev));
     this.shadowRoot.addEventListener("change", (ev) => this._change(ev));
     this.shadowRoot.addEventListener("keydown", (ev) => this._key(ev));
+    // A list being picked from: an update redrawing it would close it (see _set).
+    for (const type of ["pointerdown", "keydown"]) this.shadowRoot.addEventListener(type, (ev) => (this._picking = ev.target?.localName === "select" && ev.key !== "Escape" ? ev.target : null));
+    this.shadowRoot.addEventListener("focusout", () => (this._picking = null));
     // A poster that fails to load leaves its coloured place (error events do not bubble: caught on the way down).
     this.shadowRoot.addEventListener("error", (ev) => ev.target?.localName === "img" && ev.target.remove(), true);
   }
@@ -254,9 +259,26 @@ export class MediaHubPanel extends HTMLElement {
     this._render();
   }
 
+  _browseActive() {
+    const b = this._browse;
+    return Boolean(b.selected || b.genre || b.provider || b.decade || b.min_rating);
+  }
+
+  _browseMsg(page) {
+    const b = this._browse;
+    const msg = { type: "media_hub/browse", media_type: b.kind, ranking: b.ranking, page, language: this._lang() };
+    if (!mhxTrending(b.ranking)) {
+      if (b.genre) msg.genre = Number(b.genre);
+      if (b.provider) msg.provider = Number(b.provider);
+      if (b.decade && b.ranking !== "recent" && b.ranking !== "upcoming") msg.decade = Number(b.decade);
+      if (b.min_rating && b.ranking !== "upcoming") msg.min_rating = Number(b.min_rating);
+    }
+    return msg;
+  }
+
   async _loadBrowse(more = false) {
     const b = this._browse;
-    if (!b.selected && !b.genre && !b.provider) {
+    if (!this._browseActive()) {
       b.asked = null;
       b.items = null;
       this._render();
@@ -266,12 +288,7 @@ export class MediaHubPanel extends HTMLElement {
     if (!more) b.items = null;
     b.loading = true;
     this._render();
-    const msg = { type: "media_hub/browse", media_type: b.kind, page: b.page, language: this._lang() };
-    msg.ranking = b.ranking;
-    if (!mhxTrending(b.ranking)) {
-      if (b.genre) msg.genre = Number(b.genre);
-      if (b.provider) msg.provider = Number(b.provider);
-    }
+    const msg = this._browseMsg(b.page);
     const ask = Symbol();
     b.asked = ask;
     try {
@@ -287,6 +304,43 @@ export class MediaHubPanel extends HTMLElement {
     }
     b.loading = false;
     this._render();
+  }
+
+  // An available title at random: from the results of the browse (a few more pages read when none of them is on the
+  // server), else from Home's carousels.
+  async _surprise() {
+    const b = this._browse;
+    const ready = (items) => (items || []).filter((i) => i.status === "available" && i.id);
+    let found = [];
+    if (this._browseActive()) {
+      found = ready(b.items);
+      this._surprising = true;
+      this._render();
+      const asked = b.asked;
+      let more = b.more;
+      try {
+        for (let page = b.page + 1; !found.length && more && page <= b.page + MHP_SURPRISE_PAGES; page += 1) {
+          const r = await this._hass.callWS(this._browseMsg(page));
+          if (b.asked !== asked) return;
+          found = ready(r?.results);
+          more = Boolean(r?.more);
+        }
+      } catch (_err) {
+        // Seerr did not answer: nothing more to pick from.
+      } finally {
+        this._surprising = false;
+        this._render();
+      }
+    } else {
+      const all = Object.values(this._rows || {}).flatMap(ready);
+      found = [...new Map(all.map((i) => [`${i.type}:${i.id}`, i])).values()];
+    }
+    if (!found.length) {
+      this._toastShow(this._t().surprise_none);
+      return;
+    }
+    const pick = found[Math.floor(Math.random() * found.length)];
+    this._open(pick.type, pick.id);
   }
 
   async _loadHome() {
@@ -369,12 +423,15 @@ export class MediaHubPanel extends HTMLElement {
     if (this._detail === d) this._render();
     this.shadowRoot.querySelector(".drawer .x")?.focus({ preventScroll: true });
     if (!d.data) return;
-    try {
-      const r = await this._hass.callWS({ type: "media_hub/related", media_type: type, tmdb_id: Number(id), language: this._lang() });
-      d.related = r.results || [];
-    } catch (_err) {
-      d.related = [];
-    }
+    const lang = this._lang();
+    const [rel, col] = await Promise.all([
+      this._hass.callWS({ type: "media_hub/related", media_type: type, tmdb_id: Number(id), language: lang }).catch(() => ({ results: [] })),
+      d.data.collection?.id && !d.data.blocked
+        ? this._hass.callWS({ type: "media_hub/collection", collection_id: Number(d.data.collection.id), language: lang }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    d.related = rel?.results || [];
+    d.collection = col?.parts?.length > 1 ? col : null;
     if (this._detail === d) this._render();
   }
 
@@ -503,6 +560,7 @@ export class MediaHubPanel extends HTMLElement {
   _change(ev) {
     const el = ev.target;
     const d = this._detail;
+    this._picking = null;
     if (el.dataset?.playerTarget && d) {
       d.player = el.value;
       this._render();
@@ -619,7 +677,14 @@ export class MediaHubPanel extends HTMLElement {
     } else if (act === "save") {
       const draft = this._draft;
       this._draft = {};
-      this._ws({ type: "media_hub/save", ...draft }, "save", t.saved).then(() => this._load());
+      this._ws({ type: "media_hub/save", ...draft }, "save", t.saved).then((ok) => {
+        if (ok) this._load();
+        else if (this._tab === "settings") {
+          // Not saved: the changes are kept in the form, to try again.
+          this._draft = { ...draft, ...this._draft };
+          this._render();
+        }
+      });
     }
   }
 
@@ -659,12 +724,14 @@ export class MediaHubPanel extends HTMLElement {
       b.filtersOpen = !b.filtersOpen;
       this._render();
     } else if (act === "browse-remove") {
-      if (el.dataset.filter === "genre" || el.dataset.filter === "provider") {
+      if (["genre", "provider", "decade", "min_rating"].includes(el.dataset.filter)) {
         b[el.dataset.filter] = "";
         this._loadBrowse();
       }
+    } else if (act === "browse-surprise") {
+      this._surprise();
     } else if (act === "browse-clear") {
-      Object.assign(b, { kind: "movie", selected: false, available: false, filtersOpen: false, ranking: "popular", genre: "", provider: "", items: null, asked: null, loading: false });
+      Object.assign(b, { kind: "movie", selected: false, available: false, filtersOpen: false, ranking: "popular", genre: "", provider: "", decade: "", min_rating: "", items: null, asked: null, loading: false });
       this._render();
       if (!b.filters[b.kind]) this._loadFilters();
     } else if (act === "browse-more") this._loadBrowse(true);
@@ -712,23 +779,30 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   // Rewrites one part of the page only when its markup changed, keeping where the user was in it: each carousel's
-  // horizontal scroll (by its data-row), the drawer's scroll and the focused field (by its data-* key) — a state
-  // refresh (a stream's progress, every minute) or a season ticked must not throw them back to the start.
+  // horizontal scroll (by its data-row), the drawer's scroll and the focused field (by its data-* key) with its caret —
+  // a state refresh (a stream's progress, every minute) or a season ticked must not throw them back to the start.
+  // A part with a list being picked from waits for the next update.
   _set(selector, html) {
     if (this._parts.get(selector) === html) return;
     const el = this.shadowRoot.querySelector(selector);
-    if (!el) return;
+    if (!el || (this._picking && el.contains(this._picking))) return;
     this._parts.set(selector, html);
     if (selector === ".body" && this._tab === "calendar" && mhpPatchCalendar(el, html)) return;
     const strips = new Map([...el.querySelectorAll(".strip[data-row]")].map((r) => [r.dataset.row, r.scrollLeft]));
     const drawer = el.querySelector(".drawer")?.scrollTop || 0;
     const active = this.shadowRoot.activeElement;
     const focus = active && el.contains(active) ? mhpFocusKey(active) : null;
+    const caret = focus && active.localName === "textarea" ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
     el.innerHTML = html;
     for (const r of el.querySelectorAll(".strip[data-row]")) if (strips.get(r.dataset.row)) r.scrollLeft = strips.get(r.dataset.row);
     const box = el.querySelector(".drawer");
     if (box && drawer) box.scrollTop = drawer;
-    if (focus) el.querySelector(focus)?.focus({ preventScroll: true });
+    const field = focus && el.querySelector(focus);
+    field?.focus({ preventScroll: true });
+    if (field && caret) {
+      field.setSelectionRange(caret[0], caret[1]);
+      field.scrollTop = caret[2];
+    }
   }
 
   /** The top bar folds on scroll into one bar with the tabs as icon pills (see mediaHubPanelFold). */
@@ -933,7 +1007,7 @@ export class MediaHubPanel extends HTMLElement {
         : items.length
           ? `<h2>${mhpEsc(mhpFill(t.results_for, { q: r.query }))}</h2><div class="grid">${items.map((i) => this._poster(i, t)).join("")}</div>`
           : `<div class="empty">${mhpEsc(r.error || mhpFill(t.search_none, { q: r.query }))}</div>`;
-    } else if (this._browse.selected || this._browse.genre || this._browse.provider) {
+    } else if (this._browseActive()) {
       content = `${mhxBrowseBar(this, t)}${mhxBrowseResults(this, t)}`;
     } else {
       const rows = this._rows;
@@ -1225,6 +1299,7 @@ export class MediaHubPanel extends HTMLElement {
       ${cast ? `<div class="block"><h3>${mhpEsc(t.cast)}</h3><div class="cast">${cast}</div></div>` : ""}
       ${can && !requested ? seasons : ""}${advanced}
       <div class="dact">${mhxReport(det, t)}<span class="grow"></span>${action}</div>
+      ${det.collection?.parts?.length > 1 ? `<div class="block">${det.collection.name ? `<h3>${mhpEsc(det.collection.name)}</h3>` : ""}<div class="strip small" data-row="collection">${det.collection.parts.map((i) => this._poster(i, t)).join("")}</div></div>` : ""}
       ${det.related?.length ? `<div class="block"><h3>${mhpEsc(t.similar)}</h3><div class="strip small" data-row="related">${det.related.map((i) => this._poster(i, t)).join("")}</div></div>` : ""}
     </aside>`;
   }

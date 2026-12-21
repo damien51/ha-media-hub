@@ -39,8 +39,8 @@ Home Assistant integration with a **sidebar panel for your whole media server**:
 ## Features
 
 - **Home** — a search bar, what is **playing now** (with play / pause, plus artist and album for music), then the carousels: **Recently added**, **Trending**, **Popular films**, **Popular series** and **Coming to cinemas**, each poster with its availability (*Available*, *Pending*, *Downloading*…)
-- **Browse** — **All**, **Films** or **Series** at once, ranked (**Popular**, **Trending today / this week**, **Top rated**, **Recently released**, **Coming soon**), narrowed by **genre**, **streaming platform** (the platforms of Home Assistant's country) and **Available only** under **Filters** (or straight in the bar for trends); **More** stays available to load the next pages; each poster shows its TMDB rating
-- **A title's page** — in a drawer: backdrop and poster, year, runtime, age rating, rating, genres, synopsis, cast, trailer link, and the **Request** button; for a series, the seasons to request (the ones already there are ticked and locked); **You may also like** under it
+- **Browse** — **All**, **Films** or **Series** at once, ranked (**Popular**, **Trending today / this week**, **Top rated**, **Recently released**, **Coming soon**), narrowed by **genre**, **streaming platform** (the platforms of Home Assistant's country), **decade**, **minimum rating** and **Available only** under **Filters** (or straight in the bar for trends); **More** stays available to load the next pages; each poster shows its TMDB rating; **Surprise me** opens a title already on the server, at random
+- **A title's page** — in a drawer: backdrop and poster, year, runtime, age rating, rating, genres, synopsis, cast, trailer link, and the **Request** button; for a series, the seasons to request (the ones already there are ticked and locked); the film's **saga** in release order and **You may also like** under it
 - **Open and play** — on an available title's page, open it directly in Emby, Jellyfin or Plex (when Seerr supplies a standard or 4K web link), or pick a compatible online Emby, Jellyfin or Plex player under **Play on…** and press **Play** (requires a matching Seerr item ID, playback support, and control permission on the player)
 - **A person's page** — tap an actor in the cast: their photo, biography and the titles they are **known for**, each opening its page
 - **Report a problem** — from a title in the library: video, audio, subtitles or other, the season and episode for a series, and a few words; it becomes a Seerr issue signed with the reporter's name
@@ -54,13 +54,13 @@ Home Assistant integration with a **sidebar panel for your whole media server**:
 - **Modular** — each section only shows what Home Assistant has: no Seerr, no carousels (the rest still works); no Tautulli, no transcode figures
 - **For the household** — the panel is open to every user: they browse and request (or only the administrators, an option); approving, declining and the settings stay the administrators'
 - **Each user requests as themselves** — link each Home Assistant user to their Seerr account (Settings tab): their requests follow that account's permissions (auto-approval, limits). A user who is not an administrator never requests as the API key's account (Seerr's administrator, auto-approved)
-- **Parental control** — an **age limit** per user (0+ to 18+): titles rated above it (and adult titles) are hidden from their carousels, search, browsing and people's pages, and can't be requested; the rating of Home Assistant's country first, then the United States'. The Calendar and Downloads tabs, whose titles can't be rated, are hidden from them
+- **Parental control** — an **age limit** per user (0+ to 18+): titles rated above it (and adult titles) are hidden from their carousels, search, browsing and people's pages, and can't be requested; the rating of Home Assistant's country first, then the United States'. The Calendar and Downloads tabs and what is playing, whose titles can't be rated, are hidden from them
 - **Tell the person who asked** — when their request is approved, declined or available, through [Notify Hub](https://github.com/juju35/ha-notify-hub) when it is installed, else straight to their Companion apps
 - **Events for automations** — `media_hub_request_created`, `media_hub_request_approved`, `media_hub_request_declined` and `media_hub_available`
 - **Seerr's webhook** — paste the URL shown in Settings into Seerr: the panel follows each change at once instead of every minute
 - **Real posters, privately** — the posters and backdrops come through Home Assistant (`/api/media_hub/image/…`): the browsers never talk to TMDB
-- **Actions** — `media_hub.request`, `media_hub.approve_request` and `media_hub.decline_request` for automations, scripts and cards (such as the approve / decline buttons of [ha-media-server-card](https://github.com/juju35/ha-media-server-card))
-- **Entities** — pending requests, streams and downloads sensors, a calendar of what is coming up and a low disk space binary sensor, for automations and cards; a badge on the sidebar item counts the requests waiting for an administrator
+- **Actions** — `media_hub.request`, `media_hub.approve_request`, `media_hub.decline_request` and `media_hub.search` for automations, scripts and cards (such as the approve / decline buttons of [ha-media-server-card](https://github.com/juju35/ha-media-server-card))
+- **Entities** — pending requests, streams, downloads and open issues sensors, a calendar of what is coming up, and low disk space and service problem binary sensors, for automations and cards; a badge on the sidebar item counts the requests waiting for an administrator
 - **Illustrated header** — the living room of ha-media-server-card: the television's picture breathes while something plays and goes dark when idle; the dark theme dims the room and lights the lamp
 - Light and dark themes, 22 languages
 
@@ -142,6 +142,7 @@ Copy `custom_components/media_hub/` to `/config/custom_components/media_hub/`, t
 | `media_hub.request` | `media_type` (`movie` / `tv`), `tmdb_id`, optional `seasons`, `is_4k`, `server_id`, `profile_id`, `root_folder` | Requests a title (administrators and automations). Returns the request's `id` and `status` |
 | `media_hub.approve_request` | `request_id` | Approves a pending request (administrators and automations) |
 | `media_hub.decline_request` | `request_id` | Declines a pending request (administrators and automations) |
+| `media_hub.search` | `query`, optional `language` | Searches Seerr and returns `{"results": [...]}` (respects the caller's age limit) |
 
 With [ha-media-server-card](https://github.com/juju35/ha-media-server-card), its approve / decline buttons can call them directly:
 
@@ -163,8 +164,10 @@ decline_action:
 | `sensor.media_hub_pending_requests` | Seerr requests waiting for an administrator |
 | `sensor.media_hub_streams` | Streams playing now (sessions, or Tautulli's count) |
 | `sensor.media_hub_downloads` | Items downloading (queues and active transfers) |
+| `sensor.media_hub_open_issues` | Open Seerr issues |
 | `calendar.media_hub_upcoming` | What is coming up (the Calendar tab): episodes and albums at their time, films all day |
 | `binary_sensor.media_hub_low_disk_space` | On when a folder is under the low disk space threshold (attributes: `threshold_gb`, `folders`) |
+| `binary_sensor.media_hub_service_problem` | On when a watched integration is in error or can't be reached, or Seerr doesn't answer (attribute: `services`) |
 
 ### Events
 

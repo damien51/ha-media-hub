@@ -14,7 +14,7 @@ Seerr isn't set up, or can't be reached. The page says which:
 
 - *Browse and request with Seerr*: add its address and API key — **Settings → Devices and services → Media Hub → Configure**.
 - *Seerr can't be reached*: check the address, and that Seerr runs.
-- *Seerr refused the API key*: copy it again from *Seerr → Settings → General → API Key*.
+- *Seerr refused the API key*: copy it again from *Seerr → Settings → General → API Key*. Home Assistant also shows it in *Settings → System → Repairs* until the key works again.
 
 ## I can't request
 
@@ -40,7 +40,7 @@ Media Hub reads SABnzbd's and NZBGet's history with the address and key of their
 
 ## There is no Calendar or Downloads tab
 
-Your account has an **age limit**: those tabs are hidden, their titles can't be rated.
+Your account has an **age limit**: those tabs are hidden, and so is what is playing: their titles can't be rated.
 
 ## I'm not told when my request is ready
 

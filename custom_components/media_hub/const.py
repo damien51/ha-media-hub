@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "media_hub"
 TITLE: Final = "Media Hub"
-VERSION: Final = "1.7.3"
+VERSION: Final = "1.8.0"
 
 PANEL_URL: Final = "media-hub"
 PANEL_ICON: Final = "mdi:movie-open-play"
@@ -78,7 +78,15 @@ NAMES: Final = {
 
 # Seerr request / media statuses.
 REQUEST_STATUS: Final = {1: "pending", 2: "approved", 3: "declined", 4: "failed", 5: "completed"}
-MEDIA_STATUS: Final = {1: "unknown", 2: "pending", 3: "processing", 4: "partial", 5: "available", 6: "deleted"}
+MEDIA_STATUS: Final = {
+    1: "unknown",
+    2: "pending",
+    3: "processing",
+    4: "partial",
+    5: "available",
+    6: "deleted",
+    7: "deleted",
+}
 ISSUE_TYPES: Final = {1: "video", 2: "audio", 3: "subtitles", 4: "other"}
 ISSUE_STATUS: Final = {1: "open", 2: "resolved"}
 
@@ -90,6 +98,9 @@ BROWSE_MAX_PAGE: Final = 50
 BROWSE_RATED_VOTES: Final = 100
 BROWSE_RECENT_VOTES: Final = 10
 BROWSE_WINDOW_DAYS: Final = 180
+BROWSE_DECADES: Final = (2020, 2010, 2000, 1990, 1980, 1970)
+BROWSE_RATINGS: Final = (6, 7, 8)
+BROWSE_RATING_VOTES: Final = 20
 
 DISCOVER: Final = {
     "trending": "/discover/trending",
@@ -107,6 +118,9 @@ IMAGE_SIZES: Final = ("w185", "w342", "w780", "original")
 SERVICE_REQUEST: Final = "request"
 SERVICE_APPROVE: Final = "approve_request"
 SERVICE_DECLINE: Final = "decline_request"
+SERVICE_SEARCH: Final = "search"
+ATTR_QUERY: Final = "query"
+ATTR_LANGUAGE: Final = "language"
 ATTR_MEDIA_TYPE: Final = "media_type"
 ATTR_TMDB_ID: Final = "tmdb_id"
 ATTR_SEASONS: Final = "seasons"
@@ -117,4 +131,5 @@ ATTR_ROOT_FOLDER: Final = "root_folder"
 ATTR_REQUEST_ID: Final = "request_id"
 MEDIA_TYPES: Final = ("movie", "tv")
 
+REPAIR_SEERR_AUTH: Final = "seerr_invalid_auth"
 SIGNAL_UPDATED: Final = f"{DOMAIN}_updated"
