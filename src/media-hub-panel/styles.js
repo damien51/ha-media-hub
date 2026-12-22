@@ -70,7 +70,7 @@ export var MHP_STYLES = `
   .searchbar[hidden] { display: none; }
   .searchbar input { flex: 1; min-width: 0; font: inherit; font-size: 15px; border: 0; outline: 0; background: transparent; color: var(--primary-text-color); }
   .searchbar input::-webkit-search-cancel-button { display: none; }
-  .x { all: unset; cursor: pointer; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--secondary-text-color); }
+  .x { all: unset; flex: none; cursor: pointer; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--secondary-text-color); }
   .x[hidden] { display: none; }
   .row-block { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -88,7 +88,7 @@ export var MHP_STYLES = `
   .art .score svg { width: 12px; height: 12px; fill: var(--warning-color, #ffb300); }
   .art .initial { font-size: 34px; font-weight: 700; color: rgba(255,255,255,.85); }
   .poster:hover .art { transform: translateY(-2px); transition: transform .15s; }
-  .poster > .tag { position: absolute; left: 8px; top: 8px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  .poster > .tag { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); box-sizing: border-box; border-radius: 11px; white-space: normal; text-align: start; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
                    background: color-mix(in srgb, var(--tc) 28%, rgba(0,0,0,.45)); color: #fff; }
   .pt { margin-top: 5px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .py { font-size: 12px; color: var(--secondary-text-color); }
@@ -108,6 +108,11 @@ export var MHP_STYLES = `
   .session-ctl { flex: none; display: flex; align-items: center; gap: 6px; }
   .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .nm { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.nm { margin: 0; padding: 0; border: 0; background: none; color: inherit; font-family: inherit; line-height: inherit; text-align: start; max-width: 100%; justify-self: start; align-self: flex-start; cursor: pointer; }
+  /* A finger's worth of height, without moving the lines around it. */
+  @media (pointer: coarse) { button.nm { padding-block: 12px; margin-block: -12px; } }
+  button.nm:hover { color: var(--accent); }
+  button.nm:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
   .sub, .cell { font-size: 12px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   /* Filters: outlined on a see-through face (ha-* charter), the picked one with an accent outline — never filled. */
@@ -337,6 +342,13 @@ export var MHP_STYLES = `
   .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .avatar .initial { font-size: 14px; font-weight: 700; color: rgba(255,255,255,.9); }
   .person .nm { font-size: 13px; }
+  .makers { margin: 0; font-size: 14px; line-height: 1.5; }
+  .makers > span { color: var(--secondary-text-color); }
+  .who { all: unset; cursor: pointer; font-weight: 600; text-decoration: underline dotted color-mix(in srgb, var(--secondary-text-color) 60%, transparent); text-underline-offset: 3px; }
+  .who:hover { color: var(--accent); text-decoration: underline; }
+  .who:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  @media (pointer: coarse) { .who { padding-block: 10px; margin-block: -10px; } }
+  .block > .btn.link { align-self: flex-start; }
   .seasons { display: flex; flex-direction: column; gap: 6px; }
   .season { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px;
             background: var(--secondary-background-color, rgba(127,127,127,.08)); cursor: pointer; }
@@ -371,6 +383,7 @@ export var MHP_STYLES = `
   .poster .role { font-size: 12px; font-style: italic; color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button.person:focus-visible { outline: 2px solid var(--accent); }
   .btn.back { align-self: flex-start; margin-top: 12px; }
+  .round.x + .btn.back { margin-top: -42px; }
   .hero > .round.back-x { right: auto; left: 12px; }
   .dhead.plain { margin-top: 0; align-items: center; }
   .art.face { width: 96px; border-radius: 50%; aspect-ratio: 1; }

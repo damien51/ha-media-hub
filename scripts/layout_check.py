@@ -8,6 +8,9 @@ Mounts the panel in Chromium, pushes Home Assistant updates and fails when:
 - ticking a season in a title's page scrolls the drawer back to its top;
 - an update moves the caret of a report being written, or closes a list being picked from;
 - a failed save drops the changes made in Settings;
+- the browser's Back does not close a title's page or loses the place in the one it returns to, or a link to a title
+  does not open it;
+- a title's page does not list its whole cast, its genre does not open Home on it, or a person found has no page;
 - a release given as a day alone (Radarr's "2026-12-13") shows a time or lands on another day.
 
 Usage: python scripts/layout_check.py  (needs `pip install playwright` and `playwright install chromium`;
@@ -40,12 +43,15 @@ async () => {
   const session = (p) => ({ player: 'media_player.tv', app: 'jellyfin', title: 'Film', episode: '', season: null, number: null, device: 'TV', paused: false, progress: p, controls: true });
   data.streams = { sessions: [session(10)], tautulli: null, users: [] };
   const detail = { id: 9, type: 'tv', title: 'Series', year: 2025, poster: null, backdrop: null, overview: 'x '.repeat(400), rating: 7, status: 'unknown',
-    genres: [], cast: [], trailer: null, runtime: 40, tagline: '', requested: [],
+    genres: [{ id: 18, name: 'Drama' }], makers: [{ id: 21, name: 'Ada Finch' }],
+    cast: Array.from({ length: 12 }, (_, i) => ({ id: 100 + i, name: 'Actor ' + i, character: 'Role', photo: null })), trailer: null, runtime: 40, tagline: '', requested: [],
     seasons: Array.from({ length: 12 }, (_, i) => ({ number: i + 1, name: 'Season ' + (i + 1), episodes: 8, status: 'unknown' })) };
   const answer = async (m) => {
     if (m.type === 'media_hub/home') return { recent: many(1), trending: many(30) };
     if (m.type === 'media_hub/details') return structuredClone(detail);
-    if (m.type === 'media_hub/search') { await wait(20); return { results: [item(7), item(8)] }; }
+    if (m.type === 'media_hub/person') return { id: m.person_id, name: 'Robin Vale', biography: 'b '.repeat(900), titles: many(50) };
+    if (m.type === 'media_hub/search') { await wait(20); return { results: [item(7), item(8)], people: [{ id: 7, name: 'Robin Vale', photo: null, known_for: [] }] }; }
+    if (m.type === 'media_hub/browse') return { results: [item(m.genre)], more: false };
     if (m.type === 'media_hub/users') return { ha: [{ id: 'u1', name: 'Sam' }], seerr: [{ id: 3, name: 'Sam' }] };
     return structuredClone(data);
   };
@@ -145,13 +151,76 @@ async () => {
   el.shadowRoot.querySelector('[data-act="save"]').click();
   await wait(40);
   const draftKept = el._draft.upcoming_days === 33 && el.shadowRoot.querySelector('input[data-opt="upcoming_days"]').value === '33';
+  // The pages of the drawer in the browser's history: title, person, Back (where it was), close, then a link.
+  el._setTab('home');
+  el._closeDetail();
+  await wait(60);
+  const params = () => new URLSearchParams(location.search);
+  await el._open('tv', 9);
+  const opened = params().get('title') === 'tv-9';
+  drawer().scrollTop = 150;
+  await el._openPerson(7);
+  const person = params().get('person') === '7' && !params().has('title') && drawer().scrollTop === 0;
+  history.back();
+  await wait(60);
+  const returned = params().get('title') === 'tv-9' && el._detail?.id === 9 && drawer().scrollTop === 150;
+  await el._openPerson(7);
+  el._closeDetail();
+  await wait(60);
+  const closed = !drawer() && !params().has('title') && !params().has('person') && el._depth === 0;
+  history.forward();
+  await wait(80);
+  const forward = el._detail?.id === 9;
+  history.back();
+  await wait(60);
+  const backCloses = !drawer() && params().get('tab') === 'home';
+  history.pushState(null, '', '/media-hub?title=movie-9');
+  window.dispatchEvent(new Event('location-changed'));
+  await wait(60);
+  const linked = el._detail?.type === 'movie' && !!drawer() && !el.shadowRoot.querySelector('.drawer [data-act="back"]');
+  el._closeDetail();
+  await wait(40);
+  const cleaned = !params().has('title') && !drawer();
+  // A new panel (a page loaded on a link) opens it too.
+  history.replaceState(null, '', '/media-hub?tab=home&person=7');
+  const fresh = document.createElement('media-hub-panel');
+  fresh.hass = { ...hass, callWS: answer };
+  document.body.appendChild(fresh);
+  await wait(80);
+  const page = fresh.shadowRoot.querySelector('.drawer');
+  const loaded = fresh._detail?.personId === 7 && !!page?.querySelector('.dhead.plain') && getComputedStyle(page).flexDirection === 'column' && page.scrollWidth <= page.clientWidth;
+  fresh._closeDetail();
+  fresh.remove();
+  // The whole cast, someone found by the search, and a genre: Home shows its titles, the drawer and the search gone.
+  await el._open('tv', 9);
+  const few = drawer().querySelectorAll('.cast .person').length;
+  drawer().querySelector('[data-act="cast-all"]').click();
+  const castAll = few === 8 && drawer().querySelectorAll('.cast .person').length === 12 && !drawer().querySelector('[data-act="cast-all"]');
+  const maker = drawer().querySelector('.makers .who')?.dataset.id === '21';
+  el._closeDetail();
+  await wait(60);
+  const field = el.shadowRoot.querySelector('#q');
+  field.value = 'robin';
+  field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  await wait(500);
+  el.shadowRoot.querySelector('.person').click();
+  await wait(60);
+  const people = el._detail?.personId === 7 && !drawer().querySelector('[data-act="back"]');
+  await el._open('tv', 9, true);
+  drawer().querySelector('[data-act="genre"]').click();
+  await wait(100);
+  const b = el._browse;
+  const genre = !drawer() && !params().has('title') && !params().has('person') && el._depth === 0 && el._results === null && b.kind === 'tv' && b.genre === '18'
+    && el.shadowRoot.querySelector('.grid .poster')?.dataset.id === '18' && !el.shadowRoot.querySelector('#q')?.value;
+  el.shadowRoot.querySelector('[data-act="browse-clear"]').click();
+  const nav = { castAll, maker, people, genre, opened, person, returned, closed, forward, backCloses, linked, cleaned, loaded };
   // A day alone: on its own day (in two days), without a time.
   el._setTab('calendar');
   await wait(40);
   const heading = el.shadowRoot.querySelector('.day h2').textContent;
   const expected = new Intl.DateTimeFormat('en', { weekday: 'long', day: 'numeric', month: 'long' }).format(day);
   const dayKept = heading === expected && el.shadowRoot.querySelector('.day .cell.end').textContent.trim() === '';
-  return { unrelated, searchKept, focusKept, saveEnabled, stripKept, drawerKept, caretKept, listKept, draftKept, dayKept };
+  return { unrelated, searchKept, focusKept, saveEnabled, stripKept, drawerKept, caretKept, listKept, draftKept, dayKept, nav };
 }
 """
 
@@ -188,6 +257,9 @@ def main() -> int:
         errors.append("panel: a failed save dropped the changes made in Settings")
     if not panel["dayKept"]:
         errors.append("panel: a release given as a day alone showed a time or landed on another day")
+    for step, ok in panel["nav"].items():
+        if not ok:
+            errors.append(f"panel: the drawer and the browser's history disagree ({step})")
     for error in errors:
         print(f"::error::{error}")
     return 1 if errors else 0

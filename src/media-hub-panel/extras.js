@@ -1,5 +1,9 @@
 // ── Extras: browse by genre or platform, a person's page, reporting a problem, the Issues tab, a request's editor ──
-import { MHP_APPS, mhpEp, mhpEsc, mhpFill, mhpFolderLabel, mhpIcon, mhpImage } from "./base.js";
+import { MHP_APPS, mhpEp, mhpEsc, mhpFill, mhpFolderLabel, mhpHue, mhpIcon, mhpImage } from "./base.js";
+import { mhlName } from "./links.js";
+
+// How many of the cast a title's page shows at first.
+var MHX_CAST = 8;
 
 // The kinds of problem a title can be reported for (Seerr's issue types).
 export var MHP_ISSUE_KINDS = ["video", "audio", "subtitles", "other"];
@@ -98,15 +102,42 @@ export function mhxBrowseResults(panel, t) {
     ${b.more ? `<div class="actions center"><button type="button" class="btn" data-act="browse-more"${b.loading ? " disabled" : ""}>${mhpEsc(b.loading ? t.loading : t.more)}</button></div>` : ""}`;
 }
 
+/** A person in a list: portrait, name and a line under it; it opens their page. */
+function mhxPersonRow(p, sub) {
+  const [a, b] = mhpHue(p.name || "");
+  const photo = mhpImage(p.photo, "w185");
+  const body = `<span class="avatar" style="--a:${a};--b:${b}"><span class="initial">${mhpEsc((p.name || "?").slice(0, 1))}</span>${photo ? `<img src="${mhpEsc(photo)}" alt="" loading="lazy" decoding="async">` : ""}</span><span class="ptxt"><span class="nm">${mhpEsc(p.name)}</span><span class="sub">${mhpEsc(sub)}</span></span>`;
+  return p.id ? `<button type="button" class="person" data-act="person" data-id="${mhpEsc(p.id)}">${body}</button>` : `<span class="person">${body}</span>`;
+}
+
+/** A title's cast: the first ones, then everyone. */
+export function mhxCast(cast, all, t) {
+  if (!cast.length) return "";
+  const more = all ? 0 : cast.length - MHX_CAST;
+  return `<div class="block"><h3>${mhpEsc(t.cast)}</h3><div class="cast">${(more > 0 ? cast.slice(0, MHX_CAST) : cast).map((c) => mhxPersonRow(c, c.character)).join("")}</div>
+    ${more > 0 ? `<button type="button" class="btn link" data-act="cast-all">${mhpEsc(mhpFill(t.show_more, { n: more }))}</button>` : ""}</div>`;
+}
+
+/** Who made a title: a film's directors, a series' creators. */
+export function mhxMakers(item, type, t) {
+  const names = (item.makers || []).map((p) => (p.id ? `<button type="button" class="who" data-act="person" data-id="${mhpEsc(p.id)}">${mhpEsc(p.name)}</button>` : mhpEsc(p.name)));
+  return names.length ? `<p class="makers"><span>${mhpEsc(type === "tv" ? t.created_by : t.directed_by)}</span> ${names.join(", ")}</p>` : "";
+}
+
+/** The people a search found, above its titles. */
+export function mhxPeople(people, t) {
+  return people.length ? `<h2>${mhpEsc(t.people)}</h2><div class="cast">${people.map((p) => mhxPersonRow(p, (p.known_for || []).join(", "))).join("")}</div>` : "";
+}
+
 /** A person's page, in the drawer: photo, name, biography, the titles they were in. */
 export function mhxPerson(panel, det, t, opening = false) {
   const p = det.person;
   const enter = opening ? " entering" : "";
-  const back = `<button type="button" class="btn back" data-act="back">${mhpIcon("left")}${mhpEsc(t.back)}</button>`;
+  const back = det.back ? `<button type="button" class="btn back" data-act="back">${mhpIcon("left")}${mhpEsc(t.back)}</button>` : "";
   const close = `<button type="button" class="round x" data-act="close" aria-label="${mhpEsc(t.close)}">${mhpIcon("close")}</button>`;
   if (!p) return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true">${close}${back}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
   const photo = mhpImage(p.photo, "w185");
-  return `<div class="scrim${enter}"></div><aside class="drawer person${enter}" role="dialog" aria-modal="true" aria-label="${mhpEsc(p.name)}">${close}${back}
+  return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true" aria-label="${mhpEsc(p.name)}">${close}${back}
     <div class="dhead plain">${photo ? `<span class="art big face"><img src="${mhpEsc(photo)}" alt="" loading="lazy"></span>` : ""}
       <div class="dtxt"><h1>${mhpEsc(p.name)}</h1><span class="sub">${mhpEsc(p.known_for || "")}</span></div></div>
     ${p.biography ? `<p class="overview${det.bioOpen ? "" : " clamp"}" data-act="bio-toggle" role="button" tabindex="0" aria-expanded="${!!det.bioOpen}">${mhpEsc(p.biography)}</p>` : ""}
@@ -153,8 +184,8 @@ export function mhxIssues(panel, d, t) {
         ? `<span class="acts">${panel._tag2(i.status, t[`is_${i.status}`], MHP_ISSUE_TONES)}<button type="button" class="btn${i.status === "open" ? " primary" : ""}" data-act="issue-status" data-id="${i.id}" data-resolved="${i.status === "open"}"${busy ? " disabled" : ""}>${mhpEsc(i.status === "open" ? t.resolve : t.reopen)}</button></span>`
         : panel._tag2(i.status, t[`is_${i.status}`], MHP_ISSUE_TONES);
       return `<div class="row r-${MHP_ISSUE_TONES[i.status] || "idle"}">
-        <button type="button" class="thumb-btn" data-act="open" data-type="${mhpEsc(i.media_type)}" data-id="${mhpEsc(i.tmdb_id)}" aria-label="${mhpEsc(i.title)}">${panel._art(i, "w185", "thumb")}</button>
-        <span class="txt"><span class="nm">${mhpEsc(i.title)}</span><span class="sub">${mhpEsc([t[`issue_${i.type}`], where].filter(Boolean).join(" · "))}</span><span class="sub wrapline">${mhpEsc(i.message)}</span></span>
+        <button type="button" class="thumb-btn" tabindex="-1" aria-hidden="true" data-act="open" data-type="${mhpEsc(i.media_type)}" data-id="${mhpEsc(i.tmdb_id)}">${panel._art(i, "w185", "thumb")}</button>
+        <span class="txt">${mhlName(i.media_type, i.tmdb_id, i.title, `issue-${i.id}`)}<span class="sub">${mhpEsc([t[`issue_${i.type}`], where].filter(Boolean).join(" · "))}</span><span class="sub wrapline">${mhpEsc(i.message)}</span></span>
         <span class="cell">${mhpEsc(i.user)}${when ? ` · ${mhpEsc(when)}` : ""}</span>${end}</div>`;
     })
     .join("");

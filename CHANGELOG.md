@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.13.0 - 2026-12-22
+
+### Features
+- A title's page names who made it: a film's directors, a series' creators, each opening their page.
+- The cast goes beyond the first eight: **Show more** lists up to 40 names.
+- Tap a genre on a title's page to browse the films or series of that genre.
+- The search finds people too: tap one to open their page.
+
+## 1.12.0 - 2026-12-22
+
+### Features
+- A title's or a person's page has its own address (`/media-hub?title=movie-603`, `?title=tv-1399`, `?person=287`), to share it or open it from a notification or a card.
+- The browser's or the phone's **Back** goes back one page in the drawer, then closes it.
+- Tap a title in **Requests** or **Issues**, not only its poster, to open its page.
+
+### Fixes
+- Going back to a title's page returns to where it was, no longer to its top.
+- A person's page is laid out from top to bottom: its text ran off the side of the screen and the close button sat at the bottom.
+- A long status (such as French *En partie disponible*) no longer runs off a small poster.
+
 ## 1.11.0 - 2026-12-22
 
 ### Features
