@@ -172,7 +172,6 @@ async function mhcLoadArt(panel, state) {
             if (match) break;
           } catch (_err) {
             // A failed lookup must not cancel the remaining attempts.
-            continue;
           }
         }
         cache.set(key, {
