@@ -153,18 +153,27 @@ async function mhcLoadArt(panel, state) {
       const batch = [...state.queue].slice(0, 2);
       await Promise.all(batch.map(async ([key, item]) => {
         let match = null;
-        try {
-          const clean = item.query.replace(/[:–—-]+/g, " ").replace(/\s+/g, " ").trim();
-          const attempts = [...new Set([lang, "en"])].map((language) => [item.query, language]);
-          if (clean && clean !== item.query) attempts.push([clean, "en"]);
-          for (const [query, language] of attempts) {
-            if (!panel.isConnected || panel._tab !== "calendar" || panel._cal !== state || state.cache !== cache) return;
+        // Seerr can reject reserved punctuation before returning any results.
+        const clean = item.query.replace(/[^\p{L}\p{M}\p{N}\s-]+/gu, " ").replace(/\s+/g, " ").trim();
+        const attempts = [...new Set([lang, "en"])].map((language) => [clean, language]);
+        const plain = clean.replace(/[\s-]+/g, " ").trim();
+        if (plain && plain !== clean) attempts.push([plain, "en"]);
+        // Some TV listings credit the author, e.g. "Anne Rice’s Mayfair Witches".
+        const short = item.type === "tv" && item.query.match(/^\p{L}+\s+\p{L}+['’]s\s+(.+\s+\S+)$/iu)?.[1];
+        for (const [query, language] of attempts) {
+          if (!query) continue;
+          if (!panel.isConnected || panel._tab !== "calendar" || panel._cal !== state || state.cache !== cache) return;
+          try {
             const result = await panel._hass.callWS({ type: "media_hub/search", query, language });
             match = mhcMatch(result.results || [], item);
+            if (!match && short && language === "en" && !item.id) {
+              match = mhcMatch(result.results || [], { ...item, title: mhcTitle(short) });
+            }
             if (match) break;
+          } catch (_err) {
+            // A failed lookup must not cancel the remaining attempts.
+            continue;
           }
-        } catch (_err) {
-          // A temporary outage should leave the calendar usable.
         }
         cache.set(key, {
           path: match?.path || null,

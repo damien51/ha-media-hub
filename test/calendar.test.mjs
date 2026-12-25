@@ -22,6 +22,29 @@ test("look up a series once for repeated episodes and disambiguate by year", asy
   assert.deepEqual(calls, ["City"]);
 });
 
+test("retry a failed localized lookup and match punctuation and author variants", async () => {
+  const calls = [];
+  const panel = {
+    _lang: () => "fr", _tab: "calendar", isConnected: true, _render() {},
+    _hass: { async callWS({ query, language }) {
+      calls.push([query, language]);
+      if (language === "fr") throw new Error("Search unavailable");
+      const dexter = query === "Dexter Resurrection";
+      return { results: [{ type: "tv", title: dexter ? "Dexter: Resurrection" : "Mayfair Witches",
+        id: dexter ? 259909 : 207863, poster: dexter ? "/dexter.jpg" : "/mayfair.jpg" }] };
+    } },
+  };
+  const data = { now: "2026-12-29", seerr: { configured: true },
+    upcoming: ["Dexter: Resurrection", "Anne Rice’s Mayfair Witches"].map((title) =>
+      ({ app: "sonarr", title, date: "2026-12-29" })) };
+  mhpCalendar(panel, data, en);
+  await new Promise((resolve) => setImmediate(resolve));
+  const html = mhpCalendar(panel, data, en);
+  assert.match(html, /dexter\.jpg/);
+  assert.match(html, /mayfair\.jpg/);
+  assert.deepEqual(calls.filter(([q]) => q === "Dexter Resurrection").map(([, lang]) => lang), ["fr", "en"]);
+});
+
 function calendar(upcoming, requests = []) {
   const panel = { _lang: () => "en" };
   const data = { now: "2026-12-29", days: 7, upcoming, requests };
