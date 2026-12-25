@@ -66,6 +66,11 @@ async def test_search_and_cache(hass: HomeAssistant, aioclient_mock) -> None:
     url = str(aioclient_mock.mock_calls[-1][1])
     assert "query=glass%20garden" in url and "language=fr" in url
     assert aioclient_mock.mock_calls[-1][3]["X-Api-Key"] == "secret"
+    # Seerr refuses reserved characters that are not encoded.
+    await client.search("What's Up: A/B & C?", "en")
+    assert aioclient_mock.mock_calls[-1][1].raw_query_string == (
+        "query=What%27s%20Up%3A%20A%2FB%20%26%20C%3F&page=1&language=en"
+    )
     calls = aioclient_mock.call_count
     await client.details("movie", 603)
     await client.details("movie", 603)

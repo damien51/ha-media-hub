@@ -4,7 +4,8 @@
 
 ### Fixes
 
-- Restore calendar posters when Seerr rejects punctuation or omits an author's name from a series title. Continue with fallback searches after a failed lookup.
+- Search: titles with punctuation such as `:`, `'` or `!` (e.g. "Dexter: Resurrection") no longer fail with an HTTP 400 from Seerr, in the panel, the calendar and the `media_hub.search` action.
+- Restore calendar posters when Seerr omits an author's name from a series title. Continue with fallback searches after a refused lookup.
 
 ## 1.15.1 - 2026-12-22
 

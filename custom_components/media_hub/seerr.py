@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 from homeassistant.util.json import json_loads
+from yarl import URL
 
 from .const import (
     CAROUSEL_SIZE,
@@ -248,11 +249,23 @@ class SeerrClient:
         self._sem = asyncio.Semaphore(DETAILS_CONCURRENCY)
         self._inflight: dict[str, asyncio.Task[Any]] = {}
 
-    async def _call(self, method: str, path: str, *, params: dict[str, Any] | None = None, json: Any = None) -> Any:
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        query: str | None = None,
+        json: Any = None,
+    ) -> Any:
+        """Seerr's answer. `query` is a query string already encoded, sent as it is."""
         try:
+            url = URL(f"{self.url}/api/v1{path}")
+            if query is not None:
+                url = URL(f"{url}?{query}", encoded=True)
             async with self._session.request(
                 method,
-                f"{self.url}/api/v1{path}",
+                url,
                 params=params,
                 json=json,
                 headers={"X-Api-Key": self._key, "Accept": "application/json"},
@@ -314,9 +327,10 @@ class SeerrClient:
         self, query: str, language: str | None = None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """The titles and the people a search finds."""
-        # Seerr wants the query encoded as encodeURIComponent does (a space as %20, never "+").
-        path = f"/search?query={quote(query, safe='')}&page=1&language={quote(lang_of(language))}"
-        data = await self._call("GET", path)
+        # Seerr refuses (HTTP 400) a query with a reserved character left as it is: a space is %20, never "+", and
+        # ":" or "'" stay encoded, which yarl would undo by itself.
+        encoded = f"query={quote(query, safe='')}&page=1&language={quote(lang_of(language), safe='')}"
+        data = await self._call("GET", "/search", query=encoded)
         found = (data or {}).get("results", [])
         titles = [title_of(r) for r in found if r.get("mediaType") in ("movie", "tv")]
         people = [

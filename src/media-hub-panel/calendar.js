@@ -153,27 +153,26 @@ async function mhcLoadArt(panel, state) {
       const batch = [...state.queue].slice(0, 2);
       await Promise.all(batch.map(async ([key, item]) => {
         let match = null;
-        // Seerr can reject reserved punctuation before returning any results.
-        const clean = item.query.replace(/[^\p{L}\p{M}\p{N}\s-]+/gu, " ").replace(/\s+/g, " ").trim();
-        const attempts = [...new Set([lang, "en"])].map((language) => [clean, language]);
-        const plain = clean.replace(/[\s-]+/g, " ").trim();
-        if (plain && plain !== clean) attempts.push([plain, "en"]);
+        let credited = null;
+        const attempts = [...new Set([lang, "en"])].map((language) => [item.query, language]);
+        const clean = item.query.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+        if (clean && clean !== item.query) attempts.push([clean, "en"]);
         // Some TV listings credit the author, e.g. "Anne Rice’s Mayfair Witches".
-        const short = item.type === "tv" && item.query.match(/^\p{L}+\s+\p{L}+['’]s\s+(.+\s+\S+)$/iu)?.[1];
+        const short = item.type === "tv" && !item.id && item.query.match(/^\p{L}+\s+\p{L}+['’]s\s+(\S+(?:\s+\S+)+)$/iu)?.[1];
         for (const [query, language] of attempts) {
-          if (!query) continue;
           if (!panel.isConnected || panel._tab !== "calendar" || panel._cal !== state || state.cache !== cache) return;
           try {
             const result = await panel._hass.callWS({ type: "media_hub/search", query, language });
             match = mhcMatch(result.results || [], item);
-            if (!match && short && language === "en" && !item.id) {
-              match = mhcMatch(result.results || [], { ...item, title: mhcTitle(short) });
-            }
             if (match) break;
-          } catch (_err) {
-            // A failed lookup must not cancel the remaining attempts.
+            if (short && language === "en") credited ??= mhcMatch(result.results || [], { ...item, title: mhcTitle(short) });
+          } catch (err) {
+            // A refused search leaves the other attempts; without any answer from Seerr, they would only time out too.
+            if (!/\bHTTP \d{3}\b/.test(err?.message)) break;
           }
         }
+        // The title without its author is a guess: good for a poster, not to open (and request) a page.
+        if (!match && credited) match = { ...credited, id: null };
         cache.set(key, {
           path: match?.path || null,
           id: match?.id || null,
