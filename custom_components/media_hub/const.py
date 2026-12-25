@@ -118,7 +118,7 @@ DISCOVER: Final = {
 # Posters: TMDB images, through the integration (the browser never talks to TMDB).
 IMAGE_URL: Final = f"/api/{DOMAIN}/image"
 IMAGE_HOST: Final = "https://image.tmdb.org/t/p"
-IMAGE_SIZES: Final = ("w185", "w342", "w780", "original")
+IMAGE_SIZES: Final = ("w185", "w342", "w780")
 
 # Services
 SERVICE_REQUEST: Final = "request"

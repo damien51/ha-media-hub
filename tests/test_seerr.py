@@ -212,3 +212,26 @@ async def test_refusals_and_unexpected_answers(hass: HomeAssistant, aioclient_mo
     aioclient_mock.get(f"{API}/status", text="<html>Sign in</html>")  # a proxy's page
     with pytest.raises(SeerrError, match="not JSON"):
         await client.status()
+
+
+async def test_redirects_keep_the_key(hass: HomeAssistant, aioclient_mock) -> None:
+    """The API key follows a redirect to Seerr itself or its https version, never to another server."""
+    client = SeerrClient(async_get_clientsession(hass), URL, "secret")
+    path = "/api/v1/status"
+    aioclient_mock.get(f"{URL}{path}", status=301, headers={"Location": f"https://seerr.test{path}"})
+    aioclient_mock.get(f"https://seerr.test{path}", json={"version": "3.0.0"})
+    assert (await client.status())["version"] == "3.0.0"
+    for target in ("https://elsewhere.test/x", "http://seerr.test:81/x", "//elsewhere.test/x"):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{URL}{path}", status=302, headers={"Location": target})
+        with pytest.raises(SeerrError, match="another server"):
+            await client.status()
+        assert aioclient_mock.call_count == 1
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{URL}{path}", status=302, headers={"Location": path})
+    with pytest.raises(SeerrError, match="too many"):
+        await client.status()
+    # A change is not turned into a read.
+    aioclient_mock.post(f"{URL}/api/v1/request/1/approve", status=302, headers={"Location": "/x"})
+    with pytest.raises(SeerrError, match="final address"):
+        await client.approve(1)
