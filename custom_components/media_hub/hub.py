@@ -85,8 +85,19 @@ RATING_LOOKUPS = 8
 WEBHOOK_DELAY = 3
 # Media player state changes: debounce stream refreshes (seconds).
 STREAMS_DELAY = 1
-_GB = {"B": 1e-9, "KB": 1e-6, "MB": 1e-3, "GB": 1, "TB": 1e3, "KIB": 1.024e-6, "MIB": 1.048576e-3, "GIB": 1.073741824,
-       "TIB": 1099.511627776}  # fmt: skip
+_GB = {
+    "B": 1e-9,
+    "KB": 1e-6,
+    "MB": 1e-3,
+    "GB": 1,
+    "TB": 1e3,
+    "PB": 1e6,
+    "KIB": 1.024e-6,
+    "MIB": 1.048576e-3,
+    "GIB": 1.073741824,
+    "TIB": 1099.511627776,
+    "PIB": 1125899.906842624,
+}
 
 
 class MediaHub:
@@ -107,9 +118,23 @@ class MediaHub:
         self._unsub: CALLBACK_TYPE | None = None
         self._unsub_streams: CALLBACK_TYPE | None = None
         self._pending: CALLBACK_TYPE | None = None  # a webhook's refresh, waiting for the burst to end
+        self._pending_since: float | None = None
         self._pending_streams: CALLBACK_TYPE | None = None
+        self._unloaded = False
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = asyncio.Lock()
         self._build_client()
+
+    @callback
+    def _spawn(self, coro: Any) -> asyncio.Task[Any] | None:
+        if self._unloaded or self.hass.is_stopping:
+            if hasattr(coro, "close"):
+                coro.close()
+            return None
+        task = self.hass.async_create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     # ── Settings ──
 
@@ -152,7 +177,7 @@ class MediaHub:
         starts with an empty cache); the state is read again either way (the days ahead may have changed)."""
         if self._client_settings() != self._settings:
             self._build_client()
-        self.hass.async_create_task(self.async_refresh())
+        self._spawn(self.async_refresh())
 
     # ── Life ──
 
@@ -164,9 +189,12 @@ class MediaHub:
         self._unsub_streams = self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._on_state_changed)
 
     async def _tick(self, _now: Any) -> None:
+        if self._unloaded or self.hass.is_stopping:
+            return
         await self.async_refresh()
 
     async def async_unload(self) -> None:
+        self._unloaded = True
         if self._unsub:
             self._unsub()
             self._unsub = None
@@ -176,13 +204,22 @@ class MediaHub:
         if self._pending:
             self._pending()
             self._pending = None
+        self._pending_since = None
         if self._pending_streams:
             self._pending_streams()
             self._pending_streams = None
+        tasks = list(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
 
     @callback
     def _on_state_changed(self, event: Event) -> None:
+        if self._unloaded or self.hass.is_stopping:
+            return
         entity_id = event.data.get("entity_id", "")
         if not entity_id.startswith("media_player."):
             return
@@ -195,13 +232,15 @@ class MediaHub:
         @callback
         def _run(_now: Any) -> None:
             self._pending_streams = None
-            self.hass.async_create_task(self._async_refresh_streams())
+            self._spawn(self._async_refresh_streams())
 
         self._pending_streams = async_call_later(self.hass, STREAMS_DELAY, _run)
 
     async def _async_refresh_streams(self) -> None:
+        if self._unloaded or self.hass.is_stopping:
+            return
         async with self._lock:
-            if not self.data:
+            if self._unloaded or self.hass.is_stopping or not self.data:
                 return
             try:
                 self.data["streams"] = collect.streams(self.hass)
@@ -212,7 +251,19 @@ class MediaHub:
 
     def _update_stamp(self) -> None:
         # What the entities and the panel show: the state read, whether Seerr answers, the disk alert's threshold.
-        shown = json.dumps([self.data, self.seerr, self.disk_alert], sort_keys=True, default=str)
+        stamp_data = self.data
+        disks = stamp_data.get("disks")
+        if isinstance(disks, list) and disks:
+            rounded = [
+                {**d, "free": round(d["free"], 1)}
+                if isinstance(d, dict)
+                and not isinstance(d.get("free"), bool)
+                and isinstance(d.get("free"), int | float)
+                else d
+                for d in disks
+            ]
+            stamp_data = {**stamp_data, "disks": rounded}
+        shown = json.dumps([stamp_data, self.seerr, self.disk_alert], sort_keys=True, default=str)
         digest = hashlib.sha1(shown.encode(), usedforsecurity=False)
         stamp = digest.hexdigest()[:12]
         if stamp != self.stamp:
@@ -223,29 +274,49 @@ class MediaHub:
     def async_refresh_later(self) -> None:
         """A refresh asked by Seerr's webhook: one read WEBHOOK_DELAY after the last call, so a burst of
         notifications (a season's episodes, a batch of approvals) makes one read, and a stranger posting to the URL
-        can't make the hub hammer Seerr."""
+        can't make the hub hammer Seerr. Deferral is capped at WEBHOOK_DELAY * 3 so continuous calls still refresh."""
+        if self._unloaded or self.hass.is_stopping:
+            return
+        now = time.monotonic()
+        if (
+            self._pending is not None
+            and self._pending_since is not None
+            and now - self._pending_since >= WEBHOOK_DELAY * 3
+        ):
+            return
+        if self._pending_since is None:
+            self._pending_since = now
         if self._pending:
             self._pending()
 
         @callback
         def _run(_now: Any) -> None:
             self._pending = None
-            self.hass.async_create_task(self.async_refresh())
+            self._pending_since = None
+            self._spawn(self.async_refresh())
 
         self._pending = async_call_later(self.hass, WEBHOOK_DELAY, _run)
 
     async def async_refresh_soon(self) -> None:
         """A refresh asked from the panel: skipped when the last one is under REFRESH_MIN_SECONDS old."""
+        if self._unloaded or self.hass.is_stopping:
+            return
         if time.monotonic() - self._refreshed < REFRESH_MIN_SECONDS:
             return
         async with self._lock:
+            if self._unloaded or self.hass.is_stopping:
+                return
             if time.monotonic() - self._refreshed < REFRESH_MIN_SECONDS:
                 return
             await self._async_refresh_locked()
 
     async def async_refresh(self) -> None:
         """Read everything again; the sensors and the panel follow when something changed."""
+        if self._unloaded or self.hass.is_stopping:
+            return
         async with self._lock:
+            if self._unloaded or self.hass.is_stopping:
+                return
             await self._async_refresh_locked()
 
     async def _async_refresh_locked(self) -> None:
@@ -266,31 +337,55 @@ class MediaHub:
             except Exception:
                 _LOGGER.exception("Could not read the %s", name)
                 data[name] = [] if name != "streams" else {"sessions": [], "tautulli": None, "users": []}
-        names = ("upcoming", "downloads", "history", "requests")
+        need_status = client is not None and not self.seerr.get("version")
+        names = ("upcoming", "downloads", "history", "requests", "issues", "status")
         empty = {
             "upcoming": [],
             "downloads": {"items": [], "speeds": [], "counts": [], "controls": []},
             "history": _no_history(),
             "requests": (self.data.get("requests", []), self.data.get("request_counts", {})),
+            "issues": self.data.get("issues", []),
+            "status": None,
         }
         results = await asyncio.gather(
             collect.upcoming(hass, self.days),
             collect.downloads(hass),
             history.download_history(hass),
-            self._requests(),
+            self._requests(client),
+            self._issues(client),
+            client.status() if need_status else asyncio.sleep(0, result=None),
             return_exceptions=True,
         )
         for name, result in zip(names, results, strict=True):
             if isinstance(result, BaseException):
-                _LOGGER.exception("Could not read the %s", name, exc_info=result)
+                if name == "status":
+                    _LOGGER.debug("Seerr status: %s", result)
+                else:
+                    _LOGGER.exception("Could not read the %s", name, exc_info=result)
                 value = empty[name]
             else:
                 value = result
             if name == "requests":
                 data["requests"], data["request_counts"] = value
+            elif name == "status":
+                if (
+                    isinstance(value, dict)
+                    and client is self.client
+                    and not self._unloaded
+                    and value.get("version")
+                ):
+                    self.seerr["version"] = value.get("version")
             else:
                 data[name] = value
-        data["issues"] = await self._issues()
+        if (
+            client is self.client
+            and not self._unloaded
+            and self.seerr.get("configured")
+            and self.seerr.get("ok") is False
+        ):
+            data["issues"] = self.data.get("issues", [])
+        if self._unloaded:
+            return
         self.data = data
         if client is self.client:  # else Seerr's settings changed meanwhile: these are the former one's
             self._announce(data["requests"])
@@ -327,53 +422,66 @@ class MediaHub:
         found = announce.changes(self._previous, requests)
         self._previous = list(requests)
         tell = bool(self.options.get(CONF_NOTIFY, DEFAULT_NOTIFY))
+        available_ids = {r.get("id") for ev, r in found if ev == announce.EVENT_AVAILABLE and r.get("id") is not None}
         for event, req in found:
             self.hass.bus.async_fire(event, announce.event_data(req))
+            if event == announce.EVENT_APPROVED and req.get("id") in available_ids:
+                continue  # available push notification already covers instant/combined approval + availability
             if tell and event in announce.NOTIFIED:
                 people = announce.people_of(self.hass, self.ha_users_of(req.get("user_id")))
-                self.hass.async_create_task(announce.notify(self.hass, people, event, req))
+                self._spawn(announce.notify(self.hass, people, event, req))
 
     def ha_users_of(self, seerr_id: Any) -> list[str]:
         """The Home Assistant users linked to a Seerr account (not through "everyone else")."""
         users = self.options.get(CONF_USERS) or {}
         return [ha for ha, sid in users.items() if ha != OTHERS and sid not in (None, "") and str(sid) == str(seerr_id)]
 
-    async def _issues(self) -> list[dict[str, Any]]:
-        if self.client is None:
+    async def _issues(self, client: SeerrClient | None = None) -> list[dict[str, Any]]:
+        if client is None:
             return []
-        if not self.seerr.get("ok"):
+        if client is not self.client or self._unloaded:
+            return self.data.get("issues", [])
+        if self.seerr.get("ok") is False:
             return self.data.get("issues", [])
         try:
-            return await self.client.issues(self.hass.config.language)
+            issues = await client.issues(self.hass.config.language)
         except SeerrError as err:
             _LOGGER.debug("Seerr issues: %s", err)
             return self.data.get("issues", [])
+        if client is not self.client or self._unloaded:
+            return self.data.get("issues", [])
+        return issues
 
-    async def _requests(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        if self.client is None:
-            ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
+    async def _requests(self, client: SeerrClient | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        if client is None:
+            if self.client is None and not self._unloaded:
+                ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return [], {}
         try:
             items, counts = await asyncio.gather(
-                self.client.requests(self.hass.config.language), self.client.request_count()
+                client.requests(self.hass.config.language), client.request_count()
             )
-            if not self.seerr.get("version"):
-                status = await self.client.status()
-                self.seerr["version"] = status.get("version")
+            if client is not self.client or self._unloaded:
+                return self.data.get("requests", []), self.data.get("request_counts", {})
             self.seerr.update({"ok": True, "error": None})
             ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return items, counts
-        except SeerrAuthError:
+        except SeerrAuthError as err:
+            if client is not self.client or self._unloaded:
+                return self.data.get("requests", []), self.data.get("request_counts", {})
             self.seerr.update({"ok": False, "error": "invalid_auth"})
-            ir.async_create_issue(
-                self.hass,
-                DOMAIN,
-                REPAIR_SEERR_AUTH,
-                is_fixable=False,
-                severity=ir.IssueSeverity.ERROR,
-                translation_key=REPAIR_SEERR_AUTH,
-            )
+            if err.status != 403:
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    REPAIR_SEERR_AUTH,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.ERROR,
+                    translation_key=REPAIR_SEERR_AUTH,
+                )
         except SeerrError as err:
+            if client is not self.client or self._unloaded:
+                return self.data.get("requests", []), self.data.get("request_counts", {})
             self.seerr.update({"ok": False, "error": "cannot_connect"})
             _LOGGER.debug("Seerr unreachable: %s", err)
         return self.data.get("requests", []), self.data.get("request_counts", {})
@@ -395,7 +503,8 @@ class MediaHub:
 
     @property
     def downloading(self) -> int:
-        return len((self.data.get("downloads") or {}).get("items") or [])
+        items = (self.data.get("downloads") or {}).get("items") or []
+        return sum(not (str(i.get("status") or "").lower() == "completed" and i.get("progress") == 100) for i in items)
 
     @property
     def open_issues(self) -> int:
@@ -796,7 +905,7 @@ class MediaHub:
         except SeerrError as err:
             raise HomeAssistantError(str(err)) from err
         self._seerr().forget_quota(seerr_user)
-        self.hass.async_create_task(self.async_refresh())
+        self._spawn(self.async_refresh())
         return result
 
     async def manage(self, request_id: int, action: str, body: dict[str, Any] | None = None) -> None:
@@ -813,8 +922,8 @@ class MediaHub:
         except SeerrError as err:
             raise HomeAssistantError(str(err)) from err
         req = self._request_of(request_id)
-        await self.async_refresh()
         self._forget_media(req)
+        await self.async_refresh()
 
     async def report(
         self,
@@ -907,8 +1016,8 @@ class MediaHub:
         except SeerrError as err:
             raise HomeAssistantError(str(err)) from err
         req = self._request_of(request_id)
-        await self.async_refresh()
         self._forget_media(req)
+        await self.async_refresh()
 
     async def seerr_users(self) -> list[dict[str, Any]]:
         try:

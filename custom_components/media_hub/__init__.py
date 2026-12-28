@@ -161,9 +161,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MediaHubConfigEntry) -> 
     if "webhook" in hass.config.components:
         _register_webhook(hass, entry, hub)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await hub.async_start()
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    await async_register_panel(hass)
+    try:
+        await hub.async_start()
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+        await async_register_panel(hass)
+    except Exception:
+        await hub.async_unload()
+        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        raise
     return True
 
 
@@ -173,8 +178,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: MediaHubConfigEntry
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MediaHubConfigEntry) -> bool:
+    await entry.runtime_data.async_unload()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        await entry.runtime_data.async_unload()
         async_unregister_panel(hass)
     return unloaded
