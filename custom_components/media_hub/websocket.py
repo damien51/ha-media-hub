@@ -211,7 +211,12 @@ async def ws_details(hass, connection, msg, hub) -> None:
 
 
 def _players(hass, connection, details, ids):
-    if not connection.user or details.get("blocked") or details.get("status") != "available" or not ids:
+    if (
+        not connection.user
+        or details.get("blocked")
+        or details.get("status") not in ("available", "partial")
+        or not ids
+    ):
         return []
     permissions = connection.user.permissions
     return [
@@ -236,17 +241,24 @@ async def ws_play(hass, connection, msg, hub) -> None:
         kind, content = "plex", json.dumps({"rating_key": int(ids["plex"])})
     else:
         kind, content = ("movie" if msg["media_type"] == "movie" else "tvshow"), ids["jellyfin"]
-    await hass.services.async_call(
-        "media_player",
-        "play_media",
-        {
-            "entity_id": target["entity_id"],
-            "media_content_type": kind,
-            "media_content_id": content,
-        },
-        blocking=True,
-        context=connection.context(msg),
-    )
+    try:
+        await hass.services.async_call(
+            "media_player",
+            "play_media",
+            {
+                "entity_id": target["entity_id"],
+                "media_content_type": kind,
+                "media_content_id": content,
+            },
+            blocking=True,
+            context=connection.context(msg),
+        )
+    except Unauthorized:
+        raise
+    except Exception as err:  # noqa: BLE001 - surface clean WS error instead of unhandled traceback
+        _LOGGER.debug("Playback failed on %s: %s", target["entity_id"], err)
+        connection.send_error(msg["id"], "play_failed", "Could not start playback on this player")
+        return
     connection.send_result(msg["id"], {"ok": True})
 
 

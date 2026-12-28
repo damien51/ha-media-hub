@@ -8,9 +8,11 @@ is on its own: one integration missing or failing never empties the others.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.media_player import MediaPlayerEntityFeature
@@ -27,7 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 _BAD = (STATE_UNAVAILABLE, STATE_UNKNOWN, "", None)
 _PERCENT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%?\s*$")
 # Sonarr's and Lidarr's disk space attributes: "123.45/931.51GB (13.25%)".
-_DISK = re.compile(r"^\s*([\d.]+)\s*/\s*([\d.]+)\s*([KMGTP]i?B)", re.IGNORECASE)
+_DISK = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*([KMGTP]i?B)", re.IGNORECASE)
 _SXXEXX = re.compile(r"S(\d{1,3})E(\d{1,4})", re.IGNORECASE)
 _SONARR_ACTION_DAYS = 30
 _HHMMSS = re.compile(r"^\s*(\d+):(\d{2}):(\d{2})\s*$")
@@ -55,16 +57,23 @@ def _num(state: State | None) -> float | None:
     if state is None or state.state in _BAD:
         return None
     try:
-        return float(state.state)
+        value = float(state.state)
     except (TypeError, ValueError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def _percent(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     if isinstance(value, int | float):
-        return max(0.0, min(100.0, float(value)))
+        val = float(value)
+        return max(0.0, min(100.0, val)) if math.isfinite(val) else None
     m = _PERCENT.match(str(value or ""))
-    return max(0.0, min(100.0, float(m.group(1)))) if m else None
+    if not m:
+        return None
+    val = float(m.group(1))
+    return max(0.0, min(100.0, val)) if math.isfinite(val) else None
 
 
 def _entities(hass: HomeAssistant, platforms: tuple[str, ...], domain: str | None = None) -> list[er.RegistryEntry]:
@@ -78,14 +87,14 @@ def _entities(hass: HomeAssistant, platforms: tuple[str, ...], domain: str | Non
 
 def _eta(value: Any) -> str | None:
     """A time left as the app gives it, or None when it is unknown (None, "None", qBittorrent's 100 days)."""
-    if value in (None, "", "None", "none", "∞"):
+    if isinstance(value, bool) or value in (None, "", "None", "none", "∞"):
         return None
     if isinstance(value, int | float):
-        return (
-            None
-            if value <= 0 or value >= _ETA_UNKNOWN
-            else f"{int(value) // 3600:02d}:{int(value) % 3600 // 60:02d}:{int(value) % 60:02d}"
-        )
+        val = float(value)
+        if not math.isfinite(val) or val <= 0 or val >= _ETA_UNKNOWN:
+            return None
+        secs = int(val)
+        return f"{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"
     m = _HHMMSS.match(str(value))
     if m and int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) >= _ETA_UNKNOWN:
         return None
@@ -104,17 +113,21 @@ def _session(state: State, platform: str) -> dict[str, Any]:
     series = a.get("media_series_title")
     duration = a.get("media_duration")
     position = a.get("media_position")
+    if isinstance(position, bool) or not isinstance(position, int | float) or not math.isfinite(float(position)):
+        position = None
+    if isinstance(duration, bool) or not isinstance(duration, int | float) or not math.isfinite(float(duration)):
+        duration = None
     if position is not None and state.state == "playing" and (at := a.get("media_position_updated_at")):
         # The position as of now (it was read at media_position_updated_at).
-        stamp = at if not isinstance(at, str) else dt_util.parse_datetime(at)
-        if stamp is not None:
-            position = float(position) + max(0.0, (dt_util.utcnow() - stamp).total_seconds())
+        stamp = at if isinstance(at, datetime) else (dt_util.parse_datetime(at) if isinstance(at, str) else None)
+        if isinstance(stamp, datetime):
+            position = float(position) + max(0.0, (dt_util.utcnow() - dt_util.as_utc(stamp)).total_seconds())
     features = int(a.get("supported_features") or 0)
     progress = None
     remaining = None
-    if isinstance(duration, int | float) and duration > 0 and isinstance(position, int | float):
-        progress = round(min(100.0, max(0.0, position / duration * 100)), 1)
-        remaining = max(0, round((duration - position) / 60))
+    if duration is not None and duration > 0 and position is not None:
+        progress = round(min(100.0, max(0.0, float(position) / float(duration) * 100)), 1)
+        remaining = max(0, round((float(duration) - float(position)) / 60))
     season, episode = a.get("media_season"), a.get("media_episode")
     return {
         "player": state.entity_id,
@@ -169,6 +182,8 @@ def _tautulli(hass: HomeAssistant) -> tuple[dict[str, Any] | None, list[dict[str
                 if key.endswith("bandwidth"):
                     totals[f"{roles[key]}_unit"] = state.attributes.get("unit_of_measurement") or ""
         elif key in per_user and entry.device_id:
+            if state.state in _BAD:
+                continue
             user = users.setdefault(entry.device_id, {"device_id": entry.device_id})
             user[per_user[key]] = state.state
     sessions = []
@@ -194,7 +209,7 @@ def _tautulli(hass: HomeAssistant) -> tuple[dict[str, Any] | None, list[dict[str
     return (totals or None), sessions
 
 
-_PLAY_ID = {"plex": "plex", "jellyfin": "jellyfin", "emby": "jellyfin", "embymedia": "jellyfin"}
+_PLAY_ID = {"plex": "plex", "jellyfin": "jellyfin", "embymedia": "jellyfin"}
 
 
 def players(hass: HomeAssistant, ids: dict[str, str]) -> list[dict[str, str]]:
@@ -204,7 +219,7 @@ def players(hass: HomeAssistant, ids: dict[str, str]) -> list[dict[str, str]]:
         state = hass.states.get(entry.entity_id)
         if state is None or state.state not in ("idle", "playing", "paused", "on", "buffering"):
             continue
-        if not (state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.PLAY_MEDIA):
+        if not (int(state.attributes.get("supported_features") or 0) & MediaPlayerEntityFeature.PLAY_MEDIA):
             continue
         if _PLAY_ID[entry.platform] in ids:
             found.append(
@@ -217,7 +232,7 @@ def streams(hass: HomeAssistant) -> dict[str, Any]:
     out = []
     for entry in _entities(hass, PLAYERS, "media_player"):
         state = hass.states.get(entry.entity_id)
-        if state is None or state.state not in ("playing", "paused"):
+        if state is None or state.state not in ("playing", "paused", "buffering"):
             continue
         if not (
             state.attributes.get("media_title")
@@ -225,7 +240,10 @@ def streams(hass: HomeAssistant) -> dict[str, Any]:
             or state.attributes.get("media_album_name")
         ):
             continue
-        out.append(_session(state, entry.platform))
+        try:
+            out.append(_session(state, entry.platform))
+        except Exception:  # noqa: BLE001 - one bad player never hides the others
+            _LOGGER.debug("Skipping malformed session for %s", entry.entity_id, exc_info=True)
     totals, users = _tautulli(hass)
     out.sort(key=lambda s: (s["paused"], s["title"]))
     return {"sessions": out, "tautulli": totals, "users": users}
@@ -247,6 +265,25 @@ def items_of(resp: Any, kind: str, app: str) -> list[dict[str, Any]]:
             return False
         if all(isinstance(v, dict | list) for v in o.values()):
             return False  # a container ({"shows": {…}}): walked into, never a record itself
+        has_nested = any(isinstance(v, dict | list) for v in o.values())
+        record_keys = (
+            *_TITLE_KEYS,
+            "season_number",
+            "seasonNumber",
+            "episode_number",
+            "episodeNumber",
+            "progress",
+            "percent_done",
+            "percent",
+            "percentage",
+            "size",
+            "status",
+            "state",
+            "eta",
+            *_DATE_KEYS,
+        )
+        if has_nested and not any(k in o for k in record_keys):
+            return False
         title = pick(o, _TITLE_KEYS)
         if isinstance(o.get("series"), dict):
             title = o["series"].get("title") or title
@@ -255,18 +292,29 @@ def items_of(resp: Any, kind: str, app: str) -> list[dict[str, Any]]:
         title = title if isinstance(title, str) and title else key
         if not isinstance(title, str) or not title:
             return False
-        season = o.get("season_number", o.get("seasonNumber", o.get("season")))
-        number = o.get("episode_number", o.get("episodeNumber", o.get("episode")))
+        season = pick(o, ("season_number", "seasonNumber", "season"))
+        number = pick(o, ("episode_number", "episodeNumber", "episode"))
         size = o.get("size")
-        left = o.get("sizeleft", o.get("size_left"))
-        progress = _percent(o.get("progress", o.get("percent_done", o.get("percent", o.get("percentage")))))
-        if progress is None and isinstance(size, int | float) and size > 0 and isinstance(left, int | float):
-            progress = round((size - left) / size * 100, 1)
+        left = pick(o, ("sizeleft", "size_left"))
+        progress = _percent(pick(o, ("progress", "percent_done", "percent", "percentage")))
+        if (
+            progress is None
+            and not isinstance(size, bool)
+            and isinstance(size, int | float)
+            and math.isfinite(float(size))
+            and size > 0
+            and not isinstance(left, bool)
+            and isinstance(left, int | float)
+            and math.isfinite(float(left))
+        ):
+            progress = round(max(0.0, min(100.0, (float(size) - float(left)) / float(size) * 100)), 1)
         date = pick(o, _DATE_KEYS)
-        when = dt_util.parse_datetime(date) if isinstance(date, str) else None
-        if when is None and isinstance(date, str) and len(date) == 10:
-            parsed = dt_util.parse_date(date)
-            when = dt_util.start_of_local_day(parsed) if parsed else None
+        date_str: str | None = None
+        if isinstance(date, str):
+            if len(date) == 10 and dt_util.parse_date(date) is not None:
+                date_str = date
+            elif (when := dt_util.parse_datetime(date)) is not None:
+                date_str = when.isoformat()
         episode_title = o.get("episode_title") or (o.get("title") if o.get("series_title") else "")
         out.append(
             {
@@ -274,13 +322,13 @@ def items_of(resp: Any, kind: str, app: str) -> list[dict[str, Any]]:
                 "kind": kind,
                 "title": title,
                 "episode": episode_title if isinstance(episode_title, str) else "",
-                "season": season if isinstance(season, int) else None,
-                "number": number if isinstance(number, int) else None,
-                "date": when.isoformat() if when else None,
+                "season": season if isinstance(season, int) and not isinstance(season, bool) else None,
+                "number": number if isinstance(number, int) and not isinstance(number, bool) else None,
+                "date": date_str,
                 "progress": progress,
                 "status": str(o.get("status") or o.get("state") or "").lower(),
-                "eta": _eta(o.get("eta", o.get("timeleft", o.get("time_left")))),
-                "id": o.get("id") if isinstance(o.get("id"), int | str) else None,
+                "eta": _eta(pick(o, ("eta", "timeleft", "time_left"))),
+                "id": o.get("id") if isinstance(o.get("id"), int | str) and not isinstance(o.get("id"), bool) else None,
             }
         )
         return True
@@ -318,15 +366,25 @@ def _loaded(hass: HomeAssistant, domain: str) -> list[str]:
 def _from_attributes(hass: HomeAssistant, apps: tuple[str, ...], pattern: re.Pattern[str], kind: str) -> list[dict]:
     """The items an *arr sensor lists in its attributes: {"Show S01E02": "45.00%"} (queue), {"Show": "S01E02"}."""
     out = []
-    skip = {"unit_of_measurement", "friendly_name", "icon", "device_class", "state_class", "attribution"}
+    skip = {
+        "unit_of_measurement",
+        "friendly_name",
+        "icon",
+        "device_class",
+        "state_class",
+        "attribution",
+        "restored",
+        "supported_features",
+        "entity_picture",
+    }
     for entry in _entities(hass, apps, "sensor"):
         if not pattern.search(_key(entry)):
             continue
         state = hass.states.get(entry.entity_id)
-        if state is None:
+        if state is None or state.state in _BAD or state.attributes.get("restored"):
             continue
         for name, value in state.attributes.items():
-            if name in skip or not isinstance(value, str | int | float):
+            if name in skip or isinstance(value, bool) or not isinstance(value, str | int | float):
                 continue
             text = f"{name} {value}"
             ep = _SXXEXX.search(text)
@@ -395,6 +453,16 @@ async def upcoming(hass: HomeAssistant, days: int) -> list[dict[str, Any]]:
     covered: set[str] = set()
     long_window = days > _SONARR_ACTION_DAYS
 
+    def _sort_key(item: dict[str, Any]) -> tuple[bool, float, str]:
+        raw = item["date"]
+        if not raw:
+            return (True, 0.0, item["title"])
+        if len(raw) == 10 and (d := dt_util.parse_date(raw)) is not None:
+            return (False, dt_util.start_of_local_day(d).astimezone(UTC).timestamp(), item["title"])
+        if (dt := dt_util.parse_datetime(raw)) is not None:
+            return (False, dt_util.as_utc(dt).timestamp(), item["title"])
+        return (True, 0.0, item["title"])
+
     async def read_action(app: str, entry_id: str) -> None:
         data: dict[str, Any] = {"entry_id": entry_id}
         if app == "sonarr":
@@ -405,14 +473,16 @@ async def upcoming(hass: HomeAssistant, days: int) -> list[dict[str, Any]]:
             done.add(app)
             covered.add(entry_id)
 
-    for app in ARR_APPS:
-        if (app == "sonarr" and long_window) or not hass.services.has_service(app, "get_upcoming"):
-            continue
-        for entry_id in _loaded(hass, app):
-            await read_action(app, entry_id)
-    for entry in calendars:
-        if entry.config_entry_id in covered:
-            continue
+    action_jobs = [
+        read_action(app, entry_id)
+        for app in ARR_APPS
+        if not (app == "sonarr" and long_window) and hass.services.has_service(app, "get_upcoming")
+        for entry_id in _loaded(hass, app)
+    ]
+    if action_jobs:
+        await asyncio.gather(*action_jobs, return_exceptions=True)
+
+    async def read_calendar(entry: er.RegistryEntry) -> None:
         resp = await _action(
             hass,
             "calendar",
@@ -421,20 +491,25 @@ async def upcoming(hass: HomeAssistant, days: int) -> list[dict[str, Any]]:
         )
         events = ((resp or {}).get(entry.entity_id) or {}).get("events")
         if not isinstance(events, list):
-            continue
+            return
         out.extend(item for event in events if (item := _calendar_item(entry.platform, event, start, end)))
         done.add(entry.platform)
         if entry.config_entry_id:
             covered.add(entry.config_entry_id)
+
+    cal_jobs = [read_calendar(entry) for entry in calendars if entry.config_entry_id not in covered]
+    if cal_jobs:
+        await asyncio.gather(*cal_jobs, return_exceptions=True)
+
     if long_window and hass.services.has_service("sonarr", "get_upcoming"):
-        for entry_id in _loaded(hass, "sonarr"):
-            if entry_id not in covered:
-                await read_action("sonarr", entry_id)
+        fallback_jobs = [read_action("sonarr", eid) for eid in _loaded(hass, "sonarr") if eid not in covered]
+        if fallback_jobs:
+            await asyncio.gather(*fallback_jobs, return_exceptions=True)
     rest = tuple(a for a in ARR_APPS if a not in done)
     if rest:
         out.extend(_from_attributes(hass, rest, re.compile(r"upcoming"), "upcoming"))
-    # Dated first, by date; then the rest, by title.
-    out.sort(key=lambda i: (i["date"] is None, i["date"] or "", i["title"]))
+    # Dated first, by UTC instant; then the rest, by title.
+    out.sort(key=_sort_key)
     return out
 
 
@@ -457,10 +532,16 @@ def sabnzbd_status(hass: HomeAssistant, config_entry_id: str | None) -> State | 
     return None
 
 
-def _download_controls(hass: HomeAssistant) -> list[dict[str, Any]]:
+def _download_controls(hass: HomeAssistant, entries: list[er.RegistryEntry] | None = None) -> list[dict[str, Any]]:
     """The controls of a whole download client: SABnzbd's pause / resume buttons, the torrent clients' speed limit."""
+    all_entries = entries if entries is not None else _entities(hass, ("sabnzbd", "qbittorrent", "transmission"))
+    sab_states = {
+        e.config_entry_id: hass.states.get(e.entity_id)
+        for e in all_entries
+        if e.platform == "sabnzbd" and e.domain == "sensor" and e.translation_key == "status"
+    }
     controls: list[dict[str, Any]] = []
-    for entry in _entities(hass, ("sabnzbd", "qbittorrent", "transmission")):
+    for entry in all_entries:
         kind = downloader_control(entry)
         state = hass.states.get(entry.entity_id) if kind else None
         if kind is None or state is None or state.state == STATE_UNAVAILABLE:
@@ -472,56 +553,83 @@ def _download_controls(hass: HomeAssistant) -> list[dict[str, Any]]:
                 )
             continue
         # One button at a time: Resume while the client is paused, else Pause (a button never pressed is "unknown").
-        status = sabnzbd_status(hass, entry.config_entry_id)
+        status = sab_states.get(entry.config_entry_id)
         paused = status is not None and status.state.lower() == "paused"
         if (kind == "resume") == paused:
             controls.append({"app": entry.platform, "kind": kind, "entity_id": entry.entity_id, "on": paused})
     return controls
 
 
+_SEEDING_STATES = frozenset({"uploading", "stalledup", "queuedup", "pausedup", "checkingup", "forcedup"})
+
+
 async def downloads(hass: HomeAssistant) -> dict[str, Any]:
     """The download queue of the *arr apps and the active transfers of the download clients, with the speeds."""
     items: list[dict[str, Any]] = []
     done: set[str] = set()
-    for app in ARR_APPS:
-        if not hass.services.has_service(app, "get_queue"):
-            continue
-        for entry_id in _loaded(hass, app):
-            resp = await _action(hass, app, "get_queue", {"entry_id": entry_id})
-            if resp is not None:
-                items.extend(items_of(resp, "queue", app))
-                done.add(app)
+
+    async def read_queue(app: str, entry_id: str) -> None:
+        resp = await _action(hass, app, "get_queue", {"entry_id": entry_id})
+        if resp is not None:
+            items.extend(items_of(resp, "queue", app))
+            done.add(app)
+
+    async def read_qb() -> None:
+        resp = await _action(hass, "qbittorrent", "get_all_torrents", {"torrent_filter": "active"})
+        if resp:
+            items.extend(
+                i
+                for i in items_of(resp, "torrent", "qbittorrent")
+                if (i["progress"] or 0) < 100 and i["status"] not in _SEEDING_STATES
+            )
+
+    async def read_tr(entry_id: str) -> None:
+        resp = await _action(hass, "transmission", "get_torrents", {"entry_id": entry_id, "torrent_filter": "all"})
+        # Paused ones too (they can be resumed from the panel), not the finished ones.
+        found = [i for i in items_of(resp, "torrent", "transmission") if (i["progress"] or 0) < 100] if resp else []
+        for item in found:
+            item["entry_id"] = entry_id
+            item["paused"] = item["status"] in ("stopped", "paused")
+        items.extend(found)
+
+    jobs: list[Any] = [
+        read_queue(app, entry_id)
+        for app in ARR_APPS
+        if hass.services.has_service(app, "get_queue")
+        for entry_id in _loaded(hass, app)
+    ]
+    if hass.services.has_service("qbittorrent", "get_all_torrents"):
+        jobs.append(read_qb())
+    if hass.services.has_service("transmission", "get_torrents"):
+        jobs.extend(read_tr(eid) for eid in _loaded(hass, "transmission"))
+    if jobs:
+        await asyncio.gather(*jobs, return_exceptions=True)
+
     rest = tuple(a for a in ARR_APPS if a not in done)
     if rest:
         items.extend(_from_attributes(hass, rest, re.compile(r"queue"), "queue"))
-    if hass.services.has_service("qbittorrent", "get_all_torrents"):
-        resp = await _action(hass, "qbittorrent", "get_all_torrents", {"torrent_filter": "active"})
-        items.extend(items_of(resp, "torrent", "qbittorrent") if resp else [])
-    if hass.services.has_service("transmission", "get_torrents"):
-        for entry_id in _loaded(hass, "transmission"):
-            resp = await _action(hass, "transmission", "get_torrents", {"entry_id": entry_id, "torrent_filter": "all"})
-            # Paused ones too (they can be resumed from the panel), not the finished ones.
-            found = [i for i in items_of(resp, "torrent", "transmission") if (i["progress"] or 0) < 100] if resp else []
-            for item in found:
-                item["entry_id"] = entry_id
-                item["paused"] = item["status"] in ("stopped", "paused")
-            items.extend(found)
     speeds = []
     queued = []
-    for entry in _entities(hass, DOWNLOADERS, "sensor"):
+    dl_entries = _entities(hass, DOWNLOADERS)
+    for entry in dl_entries:
+        if entry.domain != "sensor":
+            continue
         key = entry.translation_key or ""
         state = hass.states.get(entry.entity_id)
         value = _num(state)
         if value is None or state is None:
             continue
         unit = state.attributes.get("unit_of_measurement") or ""
-        if key in ("download_speed", "speed"):
+        low_key = key or _key(entry)
+        if key in ("download_speed", "download_rate", "speed") or (
+            not key and re.search(r"download_?(?:speed|rate)", low_key)
+        ):
             speeds.append({"app": entry.platform, "value": value, "unit": unit})
         elif key in ("queue_count", "active_torrents"):
             queued.append({"app": entry.platform, "count": int(value)})
     # The furthest first, then the ones without a progress.
     items.sort(key=lambda i: (i["progress"] is None, -(i["progress"] or 0), i["title"]))
-    return {"items": items, "speeds": speeds, "counts": queued, "controls": _download_controls(hass)}
+    return {"items": items, "speeds": speeds, "counts": queued, "controls": _download_controls(hass, dl_entries)}
 
 
 # ── Server: disks, libraries, services ─────────────────────────────────────────
@@ -530,22 +638,47 @@ async def downloads(hass: HomeAssistant) -> dict[str, Any]:
 def disks(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Free and total space of the folders the apps store into (one line per path, the same path counted once)."""
     seen: dict[str, dict[str, Any]] = {}
+    sab_free: dict[tuple[str | None, bool], tuple[str, float, str]] = {}
+    sab_total: dict[tuple[str | None, bool], float] = {}
     for entry in _entities(hass, (*ARR_APPS, *DOWNLOADERS), "sensor"):
         key = _key(entry)
         state = hass.states.get(entry.entity_id)
-        if state is None or not re.search(r"disk_?space", key):
+        if state is None:
+            continue
+        if entry.platform == "sabnzbd":
+            tk = entry.translation_key or ""
+            is_temp = "temp" in key
+            slot = (entry.config_entry_id, is_temp)
+            if tk in ("total_disk_space", "total_temporary_disk_space") or "diskspacetotal" in key or (
+                not tk and "total" in key and re.search(r"disk_?space", key)
+            ):
+                if (val := _num(state)) is not None:
+                    sab_total[slot] = val
+                continue
+            if tk in ("free_disk_space", "free_temporary_disk_space") or re.search(r"disk_?space", key):
+                if (val := _num(state)) is not None:
+                    label = state.attributes.get("friendly_name") or entry.entity_id
+                    sab_free[slot] = (label, val, state.attributes.get("unit_of_measurement") or "")
+                continue
+        if not re.search(r"disk_?(?:space|free)", key):
+            continue
+        if re.search(r"total_?disk|disk_?space_?total|disk_?size", key):
             continue
         found = False
         for path, value in state.attributes.items():
             m = _DISK.match(str(value)) if isinstance(value, str) else None
             if m:
+                try:
+                    free_v, total_v = float(m.group(1)), float(m.group(2))
+                except ValueError:
+                    continue
                 found = True
                 seen.setdefault(
                     path,
                     {
                         "path": path,
-                        "free": float(m.group(1)),
-                        "total": float(m.group(2)),
+                        "free": free_v,
+                        "total": total_v,
                         "unit": m.group(3),
                         "app": entry.platform,
                     },
@@ -563,6 +696,11 @@ def disks(hass: HomeAssistant) -> list[dict[str, Any]]:
                     "app": entry.platform,
                 },
             )
+    for slot, (label, free_v, unit) in sab_free.items():
+        seen.setdefault(
+            label,
+            {"path": label, "free": free_v, "total": sab_total.get(slot), "unit": unit, "app": "sabnzbd"},
+        )
     return sorted(seen.values(), key=lambda d: d["path"])
 
 
