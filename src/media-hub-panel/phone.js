@@ -37,7 +37,7 @@ export const MEDIA_HUB_PHONE_CSS = `
   /* A see-through border at the sides: the row's background runs under it, no tab does. */
   .tabbar, .pf-fold { margin-inline:calc(-1 * var(--ph-l,0px)) calc(-1 * var(--ph-r,0px)); border-inline:0 solid transparent;
     border-left-width:var(--ph-l,0px); border-right-width:var(--ph-r,0px); }
-  .pf-fold { padding-top:var(--ph-t,0px); }
+  .pf-fold { margin-top:calc(-1 * var(--ph-t,0px)); top:calc(-1 * var(--ph-t,0px)); padding-top:var(--ph-t,0px); box-sizing:border-box; }
   .top { height:calc(90px + var(--ph-t,0px)); }
   .bar { top:var(--ph-t,0px); left:calc(24px + var(--ph-l,0px)); right:calc(24px + var(--ph-r,0px)); }
   :host([ph-tall]) .top { height:calc(118px + var(--ph-t,0px)); }

@@ -1,5 +1,6 @@
 // ── Extras: browse by genre or platform, a person's page, reporting a problem, the Issues tab, a request's editor ──
 import { MHP_APPS, mhpEp, mhpEsc, mhpFill, mhpFolderLabel, mhpHue, mhpIcon, mhpImage } from "./base.js";
+import { mhpFmt } from "./calendar.js";
 import { mhlName } from "./links.js";
 
 // How many of the cast a title's page shows at first.
@@ -135,13 +136,13 @@ export function mhxPerson(panel, det, t, opening = false) {
   const enter = opening ? " entering" : "";
   const back = det.back ? `<button type="button" class="btn back" data-act="back">${mhpIcon("left")}${mhpEsc(t.back)}</button>` : "";
   const close = `<button type="button" class="round x" data-act="close" aria-label="${mhpEsc(t.close)}">${mhpIcon("close")}</button>`;
-  if (!p) return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true">${close}${back}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
+  if (!p) return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true" aria-label="${mhpEsc(t.loading)}">${close}${back}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
   const photo = mhpImage(p.photo, "w185");
   return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true" aria-label="${mhpEsc(p.name)}">${close}${back}
     <div class="dhead plain">${photo ? `<span class="art big face"><img src="${mhpEsc(photo)}" alt="" loading="lazy"></span>` : ""}
       <div class="dtxt"><h1>${mhpEsc(p.name)}</h1><span class="sub">${mhpEsc(p.known_for || "")}</span></div></div>
     ${p.biography ? `<p class="overview${det.bioOpen ? "" : " clamp"}" data-act="bio-toggle" role="button" tabindex="0" aria-expanded="${!!det.bioOpen}">${mhpEsc(p.biography)}</p>` : ""}
-    <div class="block"><h3>${mhpEsc(t.filmography)}</h3><div class="grid small">${(p.titles || []).map((i) => (i.role ? panel._poster(i, t).replace(/<\/button>\s*$/, `<span class="role">${mhpEsc(i.role)}</span></button>`) : panel._poster(i, t))).join("") || `<p class="text">${mhpEsc(t.nothing_here)}</p>`}</div></div>
+    <div class="block"><h3>${mhpEsc(t.filmography)}</h3><div class="grid small">${(p.titles || []).map((i) => (i.role ? panel._poster(i, t).replace(/<\/button>\s*$/, () => `<span class="role">${mhpEsc(i.role)}</span></button>`) : panel._poster(i, t))).join("") || `<p class="text">${mhpEsc(t.nothing_here)}</p>`}</div></div>
   </aside>`;
 }
 
@@ -151,7 +152,7 @@ export function mhxReport(det, t) {
   if (!det.data?.media_id) return "";
   if (!r) return `<button type="button" class="btn link" data-act="report">${mhpIcon("warn")}${mhpEsc(t.report)}</button>`;
   if (r.sent) return `<p class="text ok">${mhpEsc(t.report_sent)}</p>`;
-  const kinds = MHP_ISSUE_KINDS.map((k) => `<button type="button" class="chip${r.kind === k ? " on" : ""}" data-act="report-kind" data-kind="${k}">${mhpEsc(t[`issue_${k}`])}</button>`).join("");
+  const kinds = MHP_ISSUE_KINDS.map((k) => `<button type="button" class="chip${r.kind === k ? " on" : ""}" aria-pressed="${r.kind === k}" data-act="report-kind" data-kind="${k}">${mhpEsc(t[`issue_${k}`])}</button>`).join("");
   const episode =
     det.type === "tv"
       ? `<div class="grid2"><label class="field">${mhpEsc(t.season)}<input class="num" type="number" min="0" step="1" data-report="season" value="${mhpEsc(r.season ?? "")}" placeholder="0"></label>
@@ -160,7 +161,7 @@ export function mhxReport(det, t) {
   return `<div class="block report"><h3>${mhpEsc(t.report)}</h3><div class="chips">${kinds}</div>${episode}
     <textarea class="area" rows="3" data-report="message" placeholder="${mhpEsc(t.report_placeholder)}">${mhpEsc(r.message || "")}</textarea>
     ${r.error ? `<p class="text bad">${mhpEsc(r.error)}</p>` : ""}
-    <div class="actions"><button type="button" class="btn" data-act="report-cancel">${mhpEsc(t.cancel)}</button><button type="button" class="btn primary" data-act="report-send">${mhpEsc(t.send)}</button></div></div>`;
+    <div class="actions"><button type="button" class="btn" data-act="report-cancel">${mhpEsc(t.cancel)}</button><button type="button" class="btn primary" data-act="report-send"${r.sending ? " disabled" : ""}>${mhpEsc(t.send)}</button></div></div>`;
 }
 
 /** The Issues tab: every reported problem; administrators resolve or reopen them. */
@@ -171,13 +172,14 @@ export function mhxIssues(panel, d, t) {
   const chips = ["open", "resolved", "all"]
     .map((f) => {
       const n = f === "all" ? list.length : list.filter((i) => i.status === f).length;
-      return `<button type="button" class="chip${panel._issueFilter === f ? " on" : ""}" data-act="issue-filter" data-filter="${f}">${mhpEsc(t[`if_${f}`])}<span class="n">${n}</span></button>`;
+      return `<button type="button" class="chip${panel._issueFilter === f ? " on" : ""}" aria-pressed="${panel._issueFilter === f}" data-act="issue-filter" data-filter="${f}">${mhpEsc(t[`if_${f}`])}<span class="n">${n}</span></button>`;
     })
     .join("");
   const rows = list
     .filter((i) => panel._issueFilter === "all" || i.status === panel._issueFilter)
     .map((i) => {
-      const when = i.created ? new Intl.DateTimeFormat(lang, { day: "numeric", month: "short" }).format(new Date(i.created)) : "";
+      const ts = i.created ? Date.parse(i.created) : NaN;
+      const when = Number.isFinite(ts) ? mhpFmt(lang, { day: "numeric", month: "short" }).format(ts) : "";
       const where = i.media_type === "tv" && (i.season || i.episode) ? mhpEp(i.season || 0, i.episode || 0) : "";
       const busy = panel._busy.has(`issue:${i.id}`);
       const end = admin

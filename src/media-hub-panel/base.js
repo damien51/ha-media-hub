@@ -71,6 +71,7 @@ export var mhpEp = (s, e) => (s != null && e != null ? `S${String(s).padStart(2,
 export var mhpBytes = (b) => {
   var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   var v = Number(b);
+  if (!Number.isFinite(v) || v < 0) return '0 B';
   var u = 0;
   while (v >= 1024 && u < units.length - 1) {
     v /= 1024;

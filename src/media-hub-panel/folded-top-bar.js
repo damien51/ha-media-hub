@@ -89,4 +89,5 @@ export const mediaHubPanel_FOLD_CSS = `
     .pf-amenu.pf-open .pf-acts > * { display:grid; }
     .pf-amenu.pf-open .pf-acts > .on::after { display:none; }
   }
+  @media (prefers-reduced-motion: reduce) { .pf-acts .spin svg, .pf-acts .spinning svg { animation:none; } }
 `;

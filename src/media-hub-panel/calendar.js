@@ -26,11 +26,11 @@ export const mhpFmt = (lang, opts) => {
 
 const mhcViews = ["month", "week", "agenda"];
 const mhcApps = ["radarr", "sonarr", "lidarr"];
-const mhcDay = (value) => mhpDate(value).setHours(0, 0, 0, 0);
+const mhcDay = (value) => (value instanceof Date ? new Date(value.getTime()) : mhpDate(value)).setHours(0, 0, 0, 0);
 // Use calendar days, not 24-hour increments, across daylight saving changes.
 const mhcShift = (day, offset) => {
   const date = new Date(day);
-  return date.setDate(date.getDate() + offset);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime();
 };
 const mhcMonth = (day, delta = 0) => {
   const date = new Date(day);
@@ -83,7 +83,7 @@ function mhcTitle(s) {
   } else if (last === "partie" && mhcFrench.includes(before)) {
     words.splice(-2, 2, "part", String(mhcFrench.indexOf(before) + 1));
   }
-  return words.join("");
+  return words.join(" ");
 }
 
 function mhcMatch(rows, query) {
@@ -158,7 +158,7 @@ async function mhcLoadArt(panel, state) {
         const clean = item.query.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
         if (clean && clean !== item.query) attempts.push([clean, "en"]);
         // Some TV listings credit the author, e.g. "Anne Rice’s Mayfair Witches".
-        const short = item.type === "tv" && !item.id && item.query.match(/^\p{L}+\s+\p{L}+['’]s\s+(\S+(?:\s+\S+)+)$/iu)?.[1];
+        const short = item.type === "tv" && !item.id && item.query.match(/^[\p{L}\p{M}.'-]+(?:\s+[\p{L}\p{M}.'-]+){1,2}['’]s\s+(\S+(?:\s+\S+)*)$/iu)?.[1];
         for (const [query, language] of attempts) {
           if (!panel.isConnected || panel._tab !== "calendar" || panel._cal !== state || state.cache !== cache) return;
           try {
@@ -317,7 +317,8 @@ function mhcGrid(ctx, state) {
 export function mhpCalendar(panel, d, t) {
   const state = mhcState(panel);
   const lang = panel._lang();
-  const today = mhcDay(d.now || Date.now());
+  const rawNow = d.now ? mhpDate(d.now) : new Date();
+  const today = Number.isFinite(rawNow.getTime()) ? mhcDay(rawNow) : mhcDay(Date.now());
   const end = mhcShift(today, d.days || 14);
   const labels = { radarr: t.films, sonarr: t.series_plural, lidarr: t.lib_artist };
   const groups = new Map();
@@ -361,14 +362,15 @@ export function mhpCalendar(panel, d, t) {
     <button class="chip" type="button" data-act="calendar" data-value="today">${mhpEsc(t.today)}</button>
     <button class="round sm" type="button" data-act="calendar" data-value="next" aria-label="${mhpEsc(t.next)}" ${after >= end ? "disabled" : ""}>›</button></div>`;
   const undated = later.length ? mhcDetails(ctx, null, later) : "";
+  const agendaDays = days.filter((day) => day >= today && day < end);
   let content = "";
   if (!agenda) content = mhcGrid(ctx, state) + undated;
-  else if (days.length || later.length) {
-    const tiles = days.map((day) => mhcDetails(ctx, day, groups.get(day))).join("");
+  else if (agendaDays.length || later.length) {
+    const tiles = agendaDays.map((day) => mhcDetails(ctx, day, groups.get(day))).join("");
     content = `<div class="cal-agenda list">${tiles}${undated}</div>`;
   }
   void mhcLoadArt(panel, state);
-  const heading = agenda ? range(days[0] ?? today, days.at(-1) ?? mhcShift(end, -1)) : month;
+  const heading = agenda ? range(agendaDays[0] ?? today, agendaDays.at(-1) ?? mhcShift(end, -1)) : month;
   return `<div class="cal"><div class="cal-head"><div class="cal-period"><h2>${mhpEsc(heading)}</h2>${navigation}</div>
     <div class="cal-buttons">${views}</div></div><div class="cal-head"><div class="cal-buttons">${filters}</div>
     ${view === "month" ? `<span class="sub">${mhpEsc(range(today, mhcShift(end, -1)))}</span>` : ""}</div>
