@@ -52,15 +52,15 @@ REQUEST_SCHEMA = vol.Schema(
         vol.Required(ATTR_TMDB_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
         vol.Optional(ATTR_SEASONS): vol.All(cv.ensure_list, [vol.All(vol.Coerce(int), vol.Range(min=1))]),
         vol.Optional(ATTR_IS_4K, default=False): cv.boolean,
-        vol.Optional(ATTR_SERVER_ID): vol.Coerce(int),
-        vol.Optional(ATTR_PROFILE_ID): vol.Coerce(int),
+        vol.Optional(ATTR_SERVER_ID): vol.All(vol.Coerce(int), vol.Range(min=0, max=9999)),
+        vol.Optional(ATTR_PROFILE_ID): vol.All(vol.Coerce(int), vol.Range(min=0, max=9999)),
         vol.Optional(ATTR_ROOT_FOLDER): cv.string,
     }
 )
 MODERATE_SCHEMA = vol.Schema({vol.Required(ATTR_REQUEST_ID): vol.All(vol.Coerce(int), vol.Range(min=1))})
 SEARCH_SCHEMA = vol.Schema(
     {
-        vol.Required(ATTR_QUERY): vol.All(cv.string, vol.Length(min=1, max=100)),
+        vol.Required(ATTR_QUERY): vol.All(cv.string, str.strip, vol.Length(min=1, max=100)),
         vol.Optional(ATTR_LANGUAGE): cv.string,
     }
 )

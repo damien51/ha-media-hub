@@ -38,6 +38,8 @@ from .const import (
 DETAILS_CONCURRENCY = 8
 REDIRECTS = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 5
+_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+_MAX_ERROR_BYTES = 64 * 1024
 TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 
@@ -51,11 +53,19 @@ class SeerrAuthError(SeerrError):
 
 def normalize_url(url: str) -> str:
     """The base URL as typed, without a trailing slash nor the /api/v1 suffix."""
-    url = str(url or "").strip().rstrip("/")
-    url = url.removesuffix("/api/v1")
-    if url and "://" not in url:
-        url = f"http://{url}"
-    return url
+    raw = str(url or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    path = parts.path.rstrip("/").removesuffix("/api/v1").rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}{path}"
 
 
 def lang_of(language: str | None) -> str:
@@ -66,11 +76,27 @@ def lang_of(language: str | None) -> str:
     return raw if len(raw) <= 5 else raw[:2]
 
 
+async def _read_bounded(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+    """Read a response body up to ``limit`` bytes, raising ValueError if exceeded."""
+    content_length = getattr(resp, "content_length", None)
+    if isinstance(content_length, int) and content_length > limit:
+        raise ValueError("Response too large")
+    stream = getattr(resp, "content", None)
+    if stream is not None and hasattr(stream, "read"):
+        data = await stream.read(limit + 1)
+    else:
+        data = await resp.read()
+    if len(data) > limit:
+        raise ValueError("Response too large")
+    return data
+
+
 async def _reason(resp: aiohttp.ClientResponse) -> str:
     """Why Seerr refused, in its own words ("Movie Quota exceeded. (HTTP 403)"), else the HTTP status alone."""
     code = f"HTTP {resp.status}"
     try:
-        body = json_loads(await resp.text())
+        raw = await _read_bounded(resp, _MAX_ERROR_BYTES)
+        body = json_loads(raw.decode("utf-8", errors="replace"))
     except (aiohttp.ClientError, TimeoutError, ValueError):
         return code
     text = (body.get("message") or body.get("error")) if isinstance(body, dict) else None
@@ -99,15 +125,33 @@ def title_of(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def certifications_of(data: dict[str, Any]) -> dict[str, str]:
-    """A title's age ratings by country: a film's release certifications, a series' content ratings."""
+    """A title's age ratings by country: keep the most restrictive parsed certification per country."""
+    from .parental import age_of  # noqa: PLC0415
+
     out: dict[str, str] = {}
+
+    def _keep(country: str, cert: str) -> None:
+        code = str(country).strip().upper()
+        if not code or not cert:
+            return
+        if code not in out:
+            out[code] = cert
+            return
+        cur_age = age_of(out[code], code)
+        new_age = age_of(cert, code)
+        if new_age is not None and (cur_age is None or new_age > cur_age):
+            out[code] = cert
+
     for country in (data.get("releases") or {}).get("results") or []:
-        certs = [d.get("certification") for d in country.get("release_dates") or [] if d.get("certification")]
-        if certs and country.get("iso_3166_1"):
-            out[country["iso_3166_1"]] = certs[0]
+        code = country.get("iso_3166_1")
+        if not code:
+            continue
+        for entry in country.get("release_dates") or []:
+            if cert := entry.get("certification"):
+                _keep(code, cert)
     for rating in (data.get("contentRatings") or {}).get("results") or []:
         if rating.get("rating") and rating.get("iso_3166_1"):
-            out[rating["iso_3166_1"]] = rating["rating"]
+            _keep(rating["iso_3166_1"], rating["rating"])
     return out
 
 
@@ -247,7 +291,13 @@ def _redirect(method: str, url: URL, resp: aiohttp.ClientResponse) -> URL:
     except ValueError as err:
         raise SeerrError("Seerr's address redirects to an invalid address") from err
     same = target.origin() == url.origin() if target.host else False
-    if not same and not (target.host == url.host and target.scheme == "https"):
+    https_upgrade = (
+        url.scheme == "http"
+        and target.scheme == "https"
+        and target.host == url.host
+        and target.port in (443, url.port)
+    )
+    if not same and not https_upgrade:
         raise SeerrError("Seerr's address redirects to another server: set its final address in the options")
     if method != "GET" and resp.status not in (307, 308):
         raise SeerrError("Seerr's address redirects: set its final address in the options")
@@ -304,11 +354,14 @@ class SeerrClient:
                         raise (SeerrAuthError if refused else SeerrError)(await _reason(resp))
                     if resp.status == 204:
                         return None
-                    return await resp.json(content_type=None)
+                    raw = await _read_bounded(resp, _MAX_RESPONSE_BYTES)
+                    return json_loads(raw.decode("utf-8"))
             raise SeerrError("Seerr's address redirects too many times")
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeerrError(str(err) or type(err).__name__) from err
-        except ValueError as err:  # not JSON: a proxy's sign-in page, another server at this address
+        except ValueError as err:  # not JSON or oversized: a proxy's sign-in page, another server at this address
+            if str(err) == "Response too large":
+                raise SeerrError("Seerr's response was too large") from err
             raise SeerrError("The answer is not Seerr's (not JSON)") from err
 
     async def _cached(self, key: str, ttl: float, fetch: Any) -> Any:
@@ -584,6 +637,7 @@ class SeerrClient:
                 "biography": (info or {}).get("biography") or "",
                 "known_for": (info or {}).get("knownForDepartment") or "",
                 "birthday": (info or {}).get("birthday"),
+                "adult": bool((info or {}).get("adult")),
                 "titles": titles[:40],
             }
 
@@ -648,8 +702,8 @@ class SeerrClient:
 
         return list(await asyncio.gather(*(one(i) for i in (data or {}).get("results", []))))
 
-    async def create_issue(self, body: dict[str, Any]) -> dict[str, Any]:
-        result = await self._call("POST", "/issue", json=body)
+    async def create_issue(self, body: dict[str, Any], as_user: int | None = None) -> dict[str, Any]:
+        result = await self._call("POST", "/issue", json=body, as_user=as_user)
         return {"id": (result or {}).get("id")}
 
     async def issue_status(self, issue_id: int, resolved: bool) -> None:

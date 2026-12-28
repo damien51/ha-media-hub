@@ -236,58 +236,65 @@ class MediaHub:
 
     async def async_refresh_soon(self) -> None:
         """A refresh asked from the panel: skipped when the last one is under REFRESH_MIN_SECONDS old."""
-        if time.monotonic() - self._refreshed >= REFRESH_MIN_SECONDS:
-            await self.async_refresh()
+        if time.monotonic() - self._refreshed < REFRESH_MIN_SECONDS:
+            return
+        async with self._lock:
+            if time.monotonic() - self._refreshed < REFRESH_MIN_SECONDS:
+                return
+            await self._async_refresh_locked()
 
     async def async_refresh(self) -> None:
         """Read everything again; the sensors and the panel follow when something changed."""
         async with self._lock:
-            self._refreshed = time.monotonic()
-            hass = self.hass
-            client = self.client
-            data: dict[str, Any] = {}
-            readers = {
-                "streams": lambda: collect.streams(hass),
-                "disks": lambda: collect.disks(hass),
-                "libraries": lambda: collect.libraries(hass),
-                "services": lambda: collect.services(hass),
-                "found": lambda: collect.found(hass),
-            }
-            for name, read in readers.items():
-                try:
-                    data[name] = read()
-                except Exception:
-                    _LOGGER.exception("Could not read the %s", name)
-                    data[name] = [] if name != "streams" else {"sessions": [], "tautulli": None, "users": []}
-            names = ("upcoming", "downloads", "history", "requests")
-            empty = {
-                "upcoming": [],
-                "downloads": {"items": [], "speeds": [], "counts": [], "controls": []},
-                "history": _no_history(),
-                "requests": (self.data.get("requests", []), self.data.get("request_counts", {})),
-            }
-            results = await asyncio.gather(
-                collect.upcoming(hass, self.days),
-                collect.downloads(hass),
-                history.download_history(hass),
-                self._requests(),
-                return_exceptions=True,
-            )
-            for name, result in zip(names, results, strict=True):
-                if isinstance(result, BaseException):
-                    _LOGGER.exception("Could not read the %s", name, exc_info=result)
-                    value = empty[name]
-                else:
-                    value = result
-                if name == "requests":
-                    data["requests"], data["request_counts"] = value
-                else:
-                    data[name] = value
-            data["issues"] = await self._issues()
-            self.data = data
-            if client is self.client:  # else Seerr's settings changed meanwhile: these are the former one's
-                self._announce(data["requests"])
-            self._update_stamp()
+            await self._async_refresh_locked()
+
+    async def _async_refresh_locked(self) -> None:
+        self._refreshed = time.monotonic()
+        hass = self.hass
+        client = self.client
+        data: dict[str, Any] = {}
+        readers = {
+            "streams": lambda: collect.streams(hass),
+            "disks": lambda: collect.disks(hass),
+            "libraries": lambda: collect.libraries(hass),
+            "services": lambda: collect.services(hass),
+            "found": lambda: collect.found(hass),
+        }
+        for name, read in readers.items():
+            try:
+                data[name] = read()
+            except Exception:
+                _LOGGER.exception("Could not read the %s", name)
+                data[name] = [] if name != "streams" else {"sessions": [], "tautulli": None, "users": []}
+        names = ("upcoming", "downloads", "history", "requests")
+        empty = {
+            "upcoming": [],
+            "downloads": {"items": [], "speeds": [], "counts": [], "controls": []},
+            "history": _no_history(),
+            "requests": (self.data.get("requests", []), self.data.get("request_counts", {})),
+        }
+        results = await asyncio.gather(
+            collect.upcoming(hass, self.days),
+            collect.downloads(hass),
+            history.download_history(hass),
+            self._requests(),
+            return_exceptions=True,
+        )
+        for name, result in zip(names, results, strict=True):
+            if isinstance(result, BaseException):
+                _LOGGER.exception("Could not read the %s", name, exc_info=result)
+                value = empty[name]
+            else:
+                value = result
+            if name == "requests":
+                data["requests"], data["request_counts"] = value
+            else:
+                data[name] = value
+        data["issues"] = await self._issues()
+        self.data = data
+        if client is self.client:  # else Seerr's settings changed meanwhile: these are the former one's
+            self._announce(data["requests"])
+        self._update_stamp()
 
     def _request_of(self, request_id: int) -> dict[str, Any] | None:
         return next((r for r in self.data.get("requests") or [] if r.get("id") == request_id), None)
@@ -487,16 +494,23 @@ class MediaHub:
             return out
         # What the players, the *arr apps and the download clients name can't be rated (no TMDB id): left out.
         out["streams"] = {"sessions": [], "tautulli": None, "users": []}
-        out["counts"] = {**out["counts"], "streams": 0}
+        out["counts"] = {**out["counts"], "streams": 0, "downloads": 0}
         out["upcoming"] = []
         out["downloads"] = {**(out.get("downloads") or {}), "items": []}
         if self.client is None:
+            out["requests"] = []
+            out["issues"] = []
+            out["counts"] = {**out["counts"], "pending": 0}
             return out
         for key, kind, ident in (("requests", "type", "tmdb_id"), ("issues", "media_type", "tmdb_id")):
             items = out.get(key) or []
             keys = [{"type": i.get(kind), "id": i.get(ident)} for i in items]
             kept = {id(k) for k in await self._filter(keys, limit, self.hass.config.language)}
             out[key] = [i for i, k in zip(items, keys, strict=True) if id(k) in kept]
+        out["counts"] = {
+            **out["counts"],
+            "pending": sum(r.get("status") == "pending" for r in out.get("requests") or []),
+        }
         return out
 
     # The webhook Seerr posts to (set by __init__ once registered).
@@ -589,6 +603,8 @@ class MediaHub:
                 **info,
                 "age": age,
                 "blocked": True,
+                "status": "unknown",
+                "adult": False,
                 "title": "",
                 "year": None,
                 "rating": None,
@@ -731,13 +747,15 @@ class MediaHub:
 
     def seerr_user(self, ha_user_id: str | None) -> int | None:
         """The Seerr user a Home Assistant user requests as: their own line, else "everyone else", else the API key's
-        user (Seerr's administrator)."""
+        user (Seerr's administrator). Automations (ha_user_id is None) always use the API key's account."""
+        if ha_user_id is None:
+            return None
         users = self.options.get(CONF_USERS) or {}
-        value = users.get(ha_user_id or "") if ha_user_id else None
+        value = users.get(ha_user_id) if ha_user_id else None
         if value in (None, ""):
             value = users.get(OTHERS)
         try:
-            return int(value) if value not in (None, "") else None
+            return int(value) if value not in (None, "") and not isinstance(value, bool) else None
         except (TypeError, ValueError):
             return None
 
@@ -809,28 +827,42 @@ class MediaHub:
         limited_id: str | None = None,
         season: int | None = None,
         episode: int | None = None,
+        as_user: int | None = None,
     ) -> dict[str, Any]:
-        """Report a problem with a title (Seerr issue). Made with the API key: the reporter's name is added.
+        """Report a problem with a title (Seerr issue). Signed with the reporter's name.
         `limited_id`: the user the number of reports is limited for (None: an administrator)."""
+        stamp: float | None = None
         if limited_id is not None:
             now = time.monotonic()
+            for uid in [k for k, ts in self._reports.items() if not any(now - at < REPORTS_WINDOW for at in ts)]:
+                self._reports.pop(uid, None)
             recent = [at for at in self._reports.get(limited_id, []) if now - at < REPORTS_WINDOW]
             if len(recent) >= REPORTS_MAX:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="too_many_reports")
+            stamp = now
             self._reports[limited_id] = [*recent, now]
-        info = await self.details(media_type, tmdb_id, self.hass.config.language)
-        if not info.get("media_id"):
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_in_library")
-        text = message.strip()
-        if reporter:
-            text = f"{text}\n\n— {reporter} ({TITLE_SUFFIX})"
-        body: dict[str, Any] = {"issueType": ISSUE_KINDS[kind], "message": text, "mediaId": info["media_id"]}
-        if media_type == "tv":
-            body.update({"problemSeason": int(season or 0), "problemEpisode": int(episode or 0)})
         try:
-            result = await self._seerr().create_issue(body)
-        except SeerrError as err:
-            raise HomeAssistantError(str(err)) from err
+            info = await self.details(media_type, tmdb_id, self.hass.config.language)
+            if not info.get("media_id"):
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_in_library")
+            text = message.strip()
+            if reporter:
+                text = f"{text}\n\n— {reporter} ({TITLE_SUFFIX})"
+            body: dict[str, Any] = {"issueType": ISSUE_KINDS[kind], "message": text, "mediaId": info["media_id"]}
+            if media_type == "tv":
+                body.update({"problemSeason": int(season or 0), "problemEpisode": int(episode or 0)})
+            try:
+                result = await self._seerr().create_issue(body, as_user=as_user)
+            except SeerrError as err:
+                raise HomeAssistantError(str(err)) from err
+        except BaseException:
+            if limited_id is not None and stamp is not None and limited_id in self._reports:
+                kept = [at for at in self._reports[limited_id] if at != stamp]
+                if kept:
+                    self._reports[limited_id] = kept
+                else:
+                    self._reports.pop(limited_id, None)
+            raise
         await self.async_refresh()
         return result
 
@@ -892,7 +924,11 @@ class MediaHub:
         if CONF_UPCOMING_DAYS in changes:
             options[CONF_UPCOMING_DAYS] = int(changes[CONF_UPCOMING_DAYS])
         if CONF_USERS in changes:
-            options[CONF_USERS] = {str(k): v for k, v in changes[CONF_USERS].items() if v not in (None, "")}
+            options[CONF_USERS] = {
+                str(k): int(v)
+                for k, v in changes[CONF_USERS].items()
+                if v not in (None, "") and not isinstance(v, bool)
+            }
         if CONF_LIMITS in changes:
             options[CONF_LIMITS] = {str(k): int(v) for k, v in changes[CONF_LIMITS].items() if v not in (None, "")}
         if CONF_NOTIFY in changes:

@@ -41,8 +41,14 @@ class MediaHubImageView(HomeAssistantView):
             return web.Response(status=HTTPStatus.NOT_FOUND)
         session = async_get_clientsession(self.hass)
         try:
-            async with self._sem, session.get(f"{IMAGE_HOST}/{size}/{name}", timeout=_TIMEOUT) as resp:
+            await asyncio.wait_for(self._sem.acquire(), timeout=5)
+        except TimeoutError:
+            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+        try:
+            async with session.get(f"{IMAGE_HOST}/{size}/{name}", timeout=_TIMEOUT, allow_redirects=False) as resp:
                 if resp.status != HTTPStatus.OK:
+                    return web.Response(status=HTTPStatus.NOT_FOUND)
+                if getattr(resp, "content_length", None) is not None and resp.content_length > _MAX_BYTES:
                     return web.Response(status=HTTPStatus.NOT_FOUND)
                 content_type = str(getattr(resp, "content_type", "") or "").lower()
                 if (
@@ -59,6 +65,8 @@ class MediaHubImageView(HomeAssistantView):
                     body.extend(chunk)
         except (aiohttp.ClientError, TimeoutError):
             return web.Response(status=HTTPStatus.BAD_GATEWAY)
+        finally:
+            self._sem.release()
         kind = _TYPES[name.rsplit(".", 1)[1].lower()]
         # A poster never changes for a given file name: the browser keeps it a week.
         return web.Response(

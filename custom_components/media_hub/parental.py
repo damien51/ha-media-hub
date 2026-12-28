@@ -12,10 +12,11 @@ _NAMED = {
     # France, United Kingdom, Germany, elsewhere
     "U": 0, "TP": 0, "AL": 0, "TOUS PUBLICS": 0, "UC": 0, "0": 0, "A": 0,
     "12A": 12, "R18": 18, "X": 18, "E": 0, "L": 0, "ATP": 0, "APTA": 0,
+    "M": 15, "RC": 18, "III": 18, "CAT III": 18, "C": 18, "D": 18, "XXX": 18, "AO": 18, "SPIO/JK": 18,
 }  # fmt: skip
-# The ratings that stand for another age in one country (India: "A" is adults only).
-_LOCAL = {("IN", "A"): 18, ("IN", "UA"): 12}
-_NUMBER = re.compile(r"(\d{1,2})")
+# The ratings that stand for another age in one country (India/Canada: "A" is adults only).
+_LOCAL = {("IN", "A"): 18, ("IN", "UA"): 12, ("CA", "A"): 18}
+_NUMBER = re.compile(r"(?<!\d)(\d{1,2})(?!\d)")
 
 
 def age_of(rating: str | None, country: str | None = None) -> int | None:
@@ -23,8 +24,9 @@ def age_of(rating: str | None, country: str | None = None) -> int | None:
     text = str(rating or "").strip().upper()
     if not text:
         return None
-    if (country, text) in _LOCAL:
-        return _LOCAL[country, text]
+    norm_country = str(country or "").strip().upper() or None
+    if (norm_country, text) in _LOCAL:
+        return _LOCAL[norm_country, text]
     if text in _NAMED:
         return _NAMED[text]
     m = _NUMBER.search(text)
