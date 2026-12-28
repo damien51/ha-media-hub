@@ -63,19 +63,19 @@ test("calendar falls back on invalid now, handles DST shift and filters agenda r
   assert.doesNotMatch(html, /Too Far/);
 });
 
-test("calendar title normalization preserves word boundaries", () => {
+test("calendar titles match whatever their punctuation and spaces", () => {
   const panel = {
     _lang: () => "en",
-    _rows: { movies: [{ id: 1, type: "movie", title: "Ab C", poster: "/abc001.jpg" }] },
+    _rows: { movies: [{ id: 1, type: "movie", title: "S.W.A.T.", poster: "/abc001.jpg" }] },
   };
-  const html = mhpCalendar(panel, { now: "2026-12-29", upcoming: [{ app: "radarr", date: "2026-12-29", title: "A Bc" }] }, en);
-  assert.doesNotMatch(html, /abc001\.jpg/);
+  const html = mhpCalendar(panel, { now: "2026-12-29", upcoming: [{ app: "radarr", date: "2026-12-29", title: "SWAT" }] }, en);
+  assert.match(html, /abc001\.jpg/);
 });
 
 test("phone CSS keeps folded header aligned under notch inset", () => {
   assert.match(MEDIA_HUB_PHONE_CSS, /\.pf-fold\s*\{[^}]*margin-top:calc\(-1 \* var\(--ph-t,0px\)\);/);
-  assert.match(MEDIA_HUB_PHONE_CSS, /\.pf-fold\s*\{[^}]*top:calc\(-1 \* var\(--ph-t,0px\)\);/);
-  assert.match(MEDIA_HUB_PHONE_CSS, /\.pf-fold\s*\{[^}]*box-sizing:border-box;/);
+  // The page scrolls, not the padded element around the panel: stuck above 0, the bar would go under the notch.
+  assert.doesNotMatch(MEDIA_HUB_PHONE_CSS, /\.pf-fold\s*\{[^}]*[ ;]top:/);
 });
 
 test("bundled mhpTotalFree deduplicates identical bind-mounts and matching free-only entries", () => {

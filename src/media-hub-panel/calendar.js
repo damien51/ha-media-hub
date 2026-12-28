@@ -83,7 +83,7 @@ function mhcTitle(s) {
   } else if (last === "partie" && mhcFrench.includes(before)) {
     words.splice(-2, 2, "part", String(mhcFrench.indexOf(before) + 1));
   }
-  return words.join(" ");
+  return words.join("");
 }
 
 function mhcMatch(rows, query) {

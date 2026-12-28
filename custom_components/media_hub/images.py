@@ -22,6 +22,8 @@ from .const import DOMAIN, IMAGE_HOST, IMAGE_SIZES, IMAGE_URL
 _FILE = re.compile(r"^[A-Za-z0-9_-]{6,64}\.(?:jpg|jpeg|png|svg|webp)$")
 _TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "svg": "image/svg+xml", "webp": "image/webp"}
 _TIMEOUT = aiohttp.ClientTimeout(total=20)
+# How long a poster waits for its turn (seconds): a page full of them on a slow line still shows them all.
+_WAIT = 30
 _MAX_BYTES = 4 * 1024 * 1024
 _MAX_CONCURRENT = 8
 _CHUNK = 64 * 1024
@@ -41,7 +43,7 @@ class MediaHubImageView(HomeAssistantView):
             return web.Response(status=HTTPStatus.NOT_FOUND)
         session = async_get_clientsession(self.hass)
         try:
-            await asyncio.wait_for(self._sem.acquire(), timeout=5)
+            await asyncio.wait_for(self._sem.acquire(), timeout=_WAIT)
         except TimeoutError:
             return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
         try:

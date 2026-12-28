@@ -49,7 +49,7 @@ from .hub import MediaHub
 Handler = Callable[[HomeAssistant, websocket_api.ActiveConnection, dict[str, Any], MediaHub], Awaitable[None]]
 
 _LOGGER = logging.getLogger(__name__)
-_LANG = vol.Match(r"^[a-zA-Z]{2}(?:-[a-zA-Z0-9]{2,4})?$")
+_LANG = vol.Match(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$")
 _TRANSPORT_ERR = re.compile(
     r"cannot connect|clientconnector|server disconnected|connection (?:refused|reset)|ssl:|certificate|"
     r"name or service not known|timeouterror|timed out|invalid address|too many times|not json",
@@ -518,25 +518,18 @@ async def ws_manage(hass, connection, msg, hub) -> None:
 @websocket_api.async_response
 @_with_hub
 async def ws_report(hass, connection, msg, hub) -> None:
-    """Report a problem with a title: as the user's Seerr account when mapped, signed with their name."""
-    admin = _admin(connection)
-    if not admin and hub.options.get(CONF_REQUESTS, REQUESTS_EVERYONE) != REQUESTS_EVERYONE:
-        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Reports are for the administrators")
-        return
+    """Report a problem with a title (every user): a Seerr issue, signed with the user's name."""
     if await _blocked(hass, connection, msg, hub):
         return
-    user_id = _user_id(connection)
-    as_user = None if admin else hub.seerr_user(user_id)
     result = await hub.report(
         msg["media_type"],
         msg["tmdb_id"],
         kind=msg["kind"],
         message=msg["message"],
         reporter=connection.user.name if connection.user else None,
-        limited_id=None if admin else user_id or "",
+        limited_id=None if _admin(connection) else _user_id(connection) or "",
         season=msg.get("season"),
         episode=msg.get("episode"),
-        as_user=as_user,
     )
     connection.send_result(msg["id"], result)
 

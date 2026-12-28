@@ -51,10 +51,6 @@ class SeerrError(Exception):
 class SeerrAuthError(SeerrError):
     """The API key was refused."""
 
-    def __init__(self, message: str, status: int = 401) -> None:
-        super().__init__(message)
-        self.status = status
-
 
 def normalize_url(url: str) -> str:
     """The base URL as typed, without a trailing slash nor the /api/v1 suffix."""
@@ -81,14 +77,18 @@ def lang_of(language: str | None) -> str:
     return raw if len(raw) <= 5 else raw[:2]
 
 
-async def _read_bounded(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+async def read_bounded(resp: aiohttp.ClientResponse, limit: int) -> bytes:
     """Read a response body up to ``limit`` bytes, raising ValueError if exceeded."""
     content_length = getattr(resp, "content_length", None)
     if isinstance(content_length, int) and content_length > limit:
         raise ValueError("Response too large")
     stream = getattr(resp, "content", None)
     if stream is not None and hasattr(stream, "read"):
-        data = await stream.read(limit + 1)
+        # One read() gives what has arrived so far, not the whole body: read on until its end.
+        body = bytearray()
+        while len(body) <= limit and (chunk := await stream.read(limit + 1 - len(body))):
+            body.extend(chunk)
+        data = bytes(body)
     else:
         data = await resp.read()
     if len(data) > limit:
@@ -100,7 +100,7 @@ async def _reason(resp: aiohttp.ClientResponse) -> str:
     """Why Seerr refused, in its own words ("Movie Quota exceeded. (HTTP 403)"), else the HTTP status alone."""
     code = f"HTTP {resp.status}"
     try:
-        raw = await _read_bounded(resp, _MAX_ERROR_BYTES)
+        raw = await read_bounded(resp, _MAX_ERROR_BYTES)
         body = json_loads(raw.decode("utf-8", errors="replace"))
     except (aiohttp.ClientError, TimeoutError, ValueError):
         return code
@@ -366,11 +366,11 @@ class SeerrClient:
                     if resp.status >= 400:
                         reason = await _reason(resp)
                         if resp.status in (401, 403):
-                            raise SeerrAuthError(reason, resp.status)
+                            raise SeerrAuthError(reason)
                         raise SeerrError(reason)
                     if resp.status == 204:
                         return None
-                    raw = await _read_bounded(resp, _MAX_RESPONSE_BYTES)
+                    raw = await read_bounded(resp, _MAX_RESPONSE_BYTES)
                     return json_loads(raw.decode("utf-8"))
             raise SeerrError("Seerr's address redirects too many times")
         except (aiohttp.ClientError, TimeoutError) as err:
@@ -410,11 +410,11 @@ class SeerrClient:
         return await asyncio.shield(task)
 
     def forget(self, media_type: str, tmdb_id: int) -> None:
-        """A title requested: its details (availability) are read again next time."""
-        for key in [k for k in self._cache if k.startswith(f"details:{media_type}:{tmdb_id}:")]:
-            self._cache.pop(key, None)
-        for key in [k for k in self._inflight if k.startswith(f"details:{media_type}:{tmdb_id}:")]:
-            self._inflight.pop(key, None)
+        """A title requested: its details, and the lists that show its availability, are read again next time."""
+        stale = (f"details:{media_type}:{tmdb_id}:", "search:", "recent:")
+        for kept in (self._cache, self._inflight):
+            for key in [k for k in kept if k.startswith(stale)]:
+                kept.pop(key, None)
 
     async def status(self) -> dict[str, Any]:
         return await self._call("GET", "/status")
@@ -735,8 +735,8 @@ class SeerrClient:
 
         return list(await asyncio.gather(*(one(i) for i in (data or {}).get("results", []))))
 
-    async def create_issue(self, body: dict[str, Any], as_user: int | None = None) -> dict[str, Any]:
-        result = await self._call("POST", "/issue", json=body, as_user=as_user)
+    async def create_issue(self, body: dict[str, Any]) -> dict[str, Any]:
+        result = await self._call("POST", "/issue", json=body)
         return {"id": (result or {}).get("id")}
 
     async def issue_status(self, issue_id: int, resolved: bool) -> None:

@@ -227,6 +227,9 @@ export class MediaHubPanel extends HTMLElement {
     document.addEventListener("visibilitychange", this._onVis);
     this._path = location.pathname;
     this._closing = false;
+    // Back in the page: what was being read when it left was dropped.
+    if (this._left) this._load();
+    this._left = false;
     this._onPop = this._onPop || (() => this._followUrl());
     if (this._linked) this._followUrl();
     this._onEsc =
@@ -252,6 +255,7 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._left = true;
     this._fold?.detach();
     this._fold = null;
     this._tabRO?.disconnect();

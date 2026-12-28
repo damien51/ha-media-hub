@@ -1,4 +1,4 @@
-"""Regression tests for the v1.15.2 security, collector, hub and calendar audit fixes."""
+"""Regression tests for the security, collector, hub and calendar audit fixes."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from homeassistant.auth.permissions import PolicyPermissions
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -15,6 +16,7 @@ from homeassistant.helpers import issue_registry as ir
 
 from custom_components.media_hub import collect
 from custom_components.media_hub.calendar import to_event
+from custom_components.media_hub.config_flow import validate
 from custom_components.media_hub.const import (
     CONF_LIMITS,
     CONF_REQUESTS,
@@ -22,11 +24,11 @@ from custom_components.media_hub.const import (
     DOMAIN,
     REPAIR_SEERR_AUTH,
     REQUESTS_ADMINS,
-    REQUESTS_EVERYONE,
 )
 from custom_components.media_hub.diagnostics import async_get_config_entry_diagnostics
 from custom_components.media_hub.images import MediaHubImageView
 from custom_components.media_hub.parental import age_of
+from custom_components.media_hub.seerr import SeerrClient, read_bounded
 
 from .common import API, mock_seerr, setup_hub
 
@@ -45,6 +47,7 @@ def test_parental_ratings_and_country_normalization() -> None:
     assert age_of("A", "ca") == 18
     assert age_of("M") == 15
     assert age_of("CAT III") == 18
+    assert age_of("C", "CA") == 0
 
 
 async def test_image_proxy_rejects_redirect_and_oversize_header(hass: HomeAssistant) -> None:
@@ -89,7 +92,7 @@ async def test_diagnostics_redact_sensitive_keys(hass: HomeAssistant, aioclient_
     assert diag["options"][CONF_LIMITS] == "**REDACTED**"
 
 
-async def test_ws_report_auth_as_user_and_rollback(
+async def test_ws_report_open_to_everyone_and_rollback(
     hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_admin_user
 ) -> None:
     mock_seerr(aioclient_mock)
@@ -100,13 +103,7 @@ async def test_ws_report_auth_as_user_and_rollback(
     hass_admin_user.groups = []
     client = await hass_ws_client(hass)
     report = {"type": "media_hub/report", "media_type": "movie", "tmdb_id": 603, "kind": "audio", "message": "No sound"}
-    denied = await _ws(client, **report)
-    assert denied["success"] is False
-    # Re-open to everyone and confirm X-Api-User is forwarded + rate-limit slot is rolled back on Seerr error.
-    hass.config_entries.async_update_entry(
-        entry, options={CONF_REQUESTS: REQUESTS_EVERYONE, CONF_USERS: {hass_admin_user.id: 3}}
-    )
-    await hass.async_block_till_done()
+    # Requests kept for the administrators: reporting stays open, and a report Seerr refuses doesn't count.
     aioclient_mock.clear_requests()
     aioclient_mock.post(f"{API}/issue", status=500)
     mock_seerr(aioclient_mock)
@@ -114,7 +111,8 @@ async def test_ws_report_auth_as_user_and_rollback(
     assert failed["success"] is False
     assert hass_admin_user.id not in entry.runtime_data._reports
     issue_calls = [c for c in aioclient_mock.mock_calls if c[0] == "POST" and c[1].path == "/api/v1/issue"]
-    assert issue_calls and issue_calls[-1][3].get("X-API-User") == "3"
+    # With the API key: a Seerr account has no permission to report by default.
+    assert issue_calls and "X-API-User" not in issue_calls[-1][3]
 
 
 async def test_ws_state_filters_sessions_by_policy_read(
@@ -161,7 +159,8 @@ async def test_hub_downloading_seerr_user_and_403_repair(hass: HomeAssistant, ai
     aioclient_mock.get(f"{API}/request", status=403)
     aioclient_mock.get(f"{API}/request/count", status=403)
     await hub.async_refresh()
-    assert ir.async_get(hass).async_get_issue(DOMAIN, REPAIR_SEERR_AUTH) is None
+    # Seerr answers 403, not 401, to a wrong API key.
+    assert ir.async_get(hass).async_get_issue(DOMAIN, REPAIR_SEERR_AUTH) is not None
 
 
 def test_calendar_to_event_preserves_midnight_datetime() -> None:
@@ -182,3 +181,41 @@ def test_collect_disks_pairs_sabnzbd_free_and_total(hass: HomeAssistant) -> None
     assert len(found) == 1
     assert found[0]["free"] == 250.0
     assert found[0]["total"] == 1000.0
+
+
+class _Chunks:
+    """A body arriving in pieces, as from the network: read() gives one at a time."""
+
+    def __init__(self, *chunks: bytes) -> None:
+        self.chunks = list(chunks)
+
+    async def read(self, _n: int = -1) -> bytes:
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+async def test_read_bounded_reads_every_chunk_and_stops_at_the_limit() -> None:
+    assert await read_bounded(SimpleNamespace(content=_Chunks(b'{"a":', b" 1}")), 100) == b'{"a": 1}'
+    with pytest.raises(ValueError, match="too large"):
+        await read_bounded(SimpleNamespace(content=_Chunks(b"x" * 60, b"x" * 60)), 100)
+
+
+async def test_search_is_read_again_once_a_title_changed(hass: HomeAssistant, aioclient_mock) -> None:
+    mock_seerr(aioclient_mock)
+    entry = await setup_hub(hass)
+    client: SeerrClient = entry.runtime_data.client
+
+    def searches() -> int:
+        return sum(c[1].path == "/api/v1/search" for c in aioclient_mock.mock_calls)
+
+    await client.search("glass")
+    await client.search("glass")
+    assert searches() == 1
+    client.forget("movie", 603)
+    await client.search("glass")
+    assert searches() == 2
+
+
+async def test_an_address_not_understood_is_an_error(hass: HomeAssistant) -> None:
+    """It must not pass for "no Seerr", which would drop the settings."""
+    assert await validate(hass, {"seerr_url": "ftp://seerr.test"}) == {"seerr_url": "url_required"}
+    assert await validate(hass, {"seerr_url": ""}) == {}

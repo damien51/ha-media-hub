@@ -122,7 +122,7 @@ Download `media_hub.zip` from the latest GitHub release and extract `custom_comp
 
 **Settings → Devices and services → Add integration → Media Hub**. Enter Seerr's address (`http://192.168.1.10:5055`) and API key — or leave both empty to set Seerr up later: the panel then shows what is playing, coming up and downloading.
 
-**Configure** (options): Seerr's address, API key and certificate check, who may request (**Everyone** or **Administrators only**) and the days ahead in the Calendar tab (1 to 90, default 14). Beyond 30 days, Sonarr needs its Home Assistant calendar enabled. Availability depends on each source.
+**Configure** (options): Seerr's address, API key (never shown again: leave it empty to keep the current one) and certificate check, who may request (**Everyone** or **Administrators only**) and the days ahead in the Calendar tab (1 to 90, default 14). Beyond 30 days, Sonarr needs its Home Assistant calendar enabled. Availability depends on each source.
 
 ### The Settings tab (administrators)
 

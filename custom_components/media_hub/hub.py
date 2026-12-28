@@ -459,19 +459,19 @@ class MediaHub:
             self.seerr.update({"ok": True, "error": None})
             ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return items, counts
-        except SeerrAuthError as err:
+        except SeerrAuthError:
             if client is not self.client or self._unloaded:
                 return self.data.get("requests", []), self.data.get("request_counts", {})
             self.seerr.update({"ok": False, "error": "invalid_auth"})
-            if err.status != 403:
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    REPAIR_SEERR_AUTH,
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.ERROR,
-                    translation_key=REPAIR_SEERR_AUTH,
-                )
+            # HTTP 403 included: it is what Seerr answers to a wrong API key.
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                REPAIR_SEERR_AUTH,
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key=REPAIR_SEERR_AUTH,
+            )
         except SeerrError as err:
             if client is not self.client or self._unloaded:
                 return self.data.get("requests", []), self.data.get("request_counts", {})
@@ -929,9 +929,9 @@ class MediaHub:
         limited_id: str | None = None,
         season: int | None = None,
         episode: int | None = None,
-        as_user: int | None = None,
     ) -> dict[str, Any]:
-        """Report a problem with a title (Seerr issue). Signed with the reporter's name.
+        """Report a problem with a title (Seerr issue). Made with the API key (a Seerr account may not report by
+        default): the reporter's name is added.
         `limited_id`: the user the number of reports is limited for (None: an administrator)."""
         stamp: float | None = None
         if limited_id is not None:
@@ -954,7 +954,7 @@ class MediaHub:
             if media_type == "tv":
                 body.update({"problemSeason": int(season or 0), "problemEpisode": int(episode or 0)})
             try:
-                result = await self._seerr().create_issue(body, as_user=as_user)
+                result = await self._seerr().create_issue(body)
             except SeerrError as err:
                 raise HomeAssistantError(str(err)) from err
         except BaseException:

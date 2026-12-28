@@ -32,7 +32,8 @@ async def validate(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
     """The errors of the form (empty: fine). No address: no Seerr, nothing to check."""
     url = normalize_url(data.get(CONF_SEERR_URL, ""))
     key = str(data.get(CONF_SEERR_KEY) or "").strip()
-    if not url and not key:
+    typed = str(data.get(CONF_SEERR_URL) or "").strip()
+    if not url and not key and not typed:
         return {}
     if not url:
         return {CONF_SEERR_URL: "url_required"}

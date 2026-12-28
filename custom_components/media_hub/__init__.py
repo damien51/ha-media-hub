@@ -178,8 +178,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: MediaHubConfigEntry
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MediaHubConfigEntry) -> bool:
-    await entry.runtime_data.async_unload()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        await entry.runtime_data.async_unload()
         async_unregister_panel(hass)
     return unloaded

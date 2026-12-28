@@ -209,7 +209,7 @@ export function mediaHubPanelFold(host, o) {
       const h = fold.offsetHeight;
       fold.classList.remove("pf-measure");
       fold.style.width = "";
-      fold.style.marginBottom = `${Math.max(0, Math.round(room - h))}px`;
+      fold.style.marginBottom = `${Math.round(room - h)}px`;
       host.style.setProperty("--pf-h", `${h}px`);
       host.setAttribute("pf-folded", "");
     } else {

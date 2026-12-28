@@ -14,8 +14,8 @@ _NAMED = {
     "12A": 12, "R18": 18, "X": 18, "E": 0, "L": 0, "ATP": 0, "APTA": 0,
     "M": 15, "RC": 18, "III": 18, "CAT III": 18, "C": 18, "D": 18, "XXX": 18, "AO": 18, "SPIO/JK": 18,
 }  # fmt: skip
-# The ratings that stand for another age in one country (India/Canada: "A" is adults only).
-_LOCAL = {("IN", "A"): 18, ("IN", "UA"): 12, ("CA", "A"): 18}
+# The ratings that stand for another age in one country (India/Canada: "A" is adults only; Canada's "C" is children).
+_LOCAL = {("IN", "A"): 18, ("IN", "UA"): 12, ("CA", "A"): 18, ("CA", "C"): 0}
 _NUMBER = re.compile(r"(?<!\d)(\d{1,2})(?!\d)")
 
 

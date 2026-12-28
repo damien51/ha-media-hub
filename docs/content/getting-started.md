@@ -35,7 +35,7 @@ Or **Settings → Devices and services → Add integration → Media Hub**. Fill
 - **Seerr API key**
 - **Check the SSL certificate**: turn it off only for a self-signed certificate
 
-Leave both empty to add Seerr later (**Configure** on the integration). A **Media Hub** entry appears in the sidebar.
+Leave both empty to add Seerr later (**Configure** on the integration). Once saved, the key is never shown again: in **Configure**, an empty key keeps the current one. A **Media Hub** entry appears in the sidebar.
 
 ## 3. Link the family to their Seerr accounts
 

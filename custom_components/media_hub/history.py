@@ -21,6 +21,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util.json import json_loads
 
+from .seerr import read_bounded
+
 _LOGGER = logging.getLogger(__name__)
 
 # The finished jobs kept, newest first, all clients merged.
@@ -73,16 +75,7 @@ async def _json(session: aiohttp.ClientSession, method: str, url: str, **kwargs:
                 raise HistoryError(f"HTTP {resp.status}")
             if 300 <= resp.status < 400:
                 raise HistoryError(f"HTTP {resp.status} redirect")
-            content_length = getattr(resp, "content_length", None)
-            if isinstance(content_length, int) and content_length > _MAX_BYTES:
-                raise HistoryError("Response too large")
-            stream = getattr(resp, "content", None)
-            if stream is not None and hasattr(stream, "read"):
-                raw = await stream.read(_MAX_BYTES + 1)
-            else:
-                raw = await resp.read()
-            if len(raw) > _MAX_BYTES:
-                raise HistoryError("Response too large")
+            raw = await read_bounded(resp, _MAX_BYTES)
             return json_loads(raw.decode("utf-8"))
     except (aiohttp.ClientError, TimeoutError, ValueError) as err:
         msg = _APIKEY_RE.sub(r"\1REDACTED", str(err) or type(err).__name__)
