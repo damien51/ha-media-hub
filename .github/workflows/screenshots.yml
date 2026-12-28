@@ -109,7 +109,6 @@ jobs:
         with:
           name: refreshed-screenshots
           path: screenshots/
-          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
       - name: Upload screenshots artifact
@@ -154,7 +153,7 @@ jobs:
             echo "::notice::The branch moved since the render: its own run refreshes the screenshots."
             exit 0
           fi
-          git add -A screenshots
+          git add -A -- screenshots/
           if git diff --cached --quiet; then
             echo "No screenshot changes."
             exit 0

@@ -5,7 +5,8 @@
   "description": "Tooling for the integration's frontend: assembles src/ into custom_components/media_hub/frontend/ and splits its translations.",
   "scripts": {
     "build": "node scripts/build-frontend.mjs",
-    "split": "node scripts/build-frontend.mjs && node scripts/split-frontend.mjs"
+    "split": "node scripts/build-frontend.mjs && node scripts/split-frontend.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "license": "MIT",
   "devDependencies": {

@@ -27,7 +27,9 @@ def generator_text() -> str:
     for name in SOURCES:
         base = ROOT / name
         if base.is_dir():
-            parts.extend(p.read_text(errors="ignore") for p in base.rglob("*") if p.is_file() and p.suffix in TEXT)
+            parts.extend(
+                p.read_text(encoding="utf-8", errors="ignore") for p in base.rglob("*") if p.is_file() and p.suffix in TEXT
+            )
     return "\n".join(parts)
 
 
@@ -51,7 +53,7 @@ def main() -> int:
     files = set()
     if SHOTS.is_dir():
         files = {p.name for p in SHOTS.iterdir() if p.is_file() and not p.name.startswith(".")}
-    shown = set(REF.findall(README.read_text())) if README.is_file() else set()
+    shown = set(REF.findall(README.read_text(encoding="utf-8"))) if README.is_file() else set()
     errors = [
         f"screenshots/{name}: not shown in README.md (show it, or stop rendering it and delete it)"
         for name in sorted(files - shown)

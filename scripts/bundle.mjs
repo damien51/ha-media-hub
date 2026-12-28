@@ -45,7 +45,7 @@ const table = (path, code) => {
       const key = e[1] || e[2];
       return `  ${e[1] ? JSON.stringify(key) : key}: ${literal(e[3] || key, e[4])},`;
     });
-    out = out.replace(m[0], `${m[1]} ${m[2]} = {\n${entries.join("\n")}\n};`);
+    out = out.replace(m[0], () => `${m[1]} ${m[2]} = {\n${entries.join("\n")}\n};`);
   }
   return out;
 };
@@ -65,6 +65,7 @@ const moduleCode = (path) => {
 export const bundle = (entry = "src/index.js") => {
   const path = `${root}${entry}`;
   const parts = [...readFileSync(path, "utf8").matchAll(SIDE)].map((m) => moduleCode(join(dirname(path), m[1])));
+  if (!parts.length) throw new Error(`${entry}: no module imports found`);
   const code = `${parts.map((p) => p.replace(/\n+$/, "")).join("\n\n")}\n`;
   // no import/export statement may be left (a card may use import.meta, so it is parsed as a module)
   const ast = parse(code, { ecmaVersion: "latest", sourceType: "module" });

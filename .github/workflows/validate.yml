@@ -34,13 +34,13 @@ jobs:
       - name: Same version everywhere, and in the changelog
         run: |
           VERSION="$(jq -r .version custom_components/media_hub/manifest.json)"
-          grep -q "^## $VERSION " CHANGELOG.md || { echo "::error file=CHANGELOG.md::no '## $VERSION' entry in CHANGELOG.md"; exit 1; }
+          grep -Fq "## $VERSION " CHANGELOG.md || { echo "::error file=CHANGELOG.md::no '## $VERSION' entry in CHANGELOG.md"; exit 1; }
           # const.py (the panel's "version" field) and the version constant of the panel.
           check() {
-            grep -q "$2" "$1" || { echo "::error file=$1::version not $VERSION here (expected: $2)"; exit 1; }
+            grep -Fxq "$2" "$1" || { echo "::error file=$1::version not $VERSION here (expected: $2)"; exit 1; }
           }
-          check custom_components/media_hub/const.py "^VERSION: Final = \"$VERSION\"$"
-          check src/media-hub-panel/base.js "^export var MEDIA_HUB_PANEL_VERSION = '$VERSION';$"
+          check custom_components/media_hub/const.py "VERSION: Final = \"$VERSION\""
+          check src/media-hub-panel/base.js "export var MEDIA_HUB_PANEL_VERSION = '$VERSION';"
           echo "Version $VERSION everywhere"
 
   hassfest:

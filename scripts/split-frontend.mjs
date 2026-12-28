@@ -5,13 +5,16 @@
 // 1.5 s at its first opening), and Home Assistant does not wait for a panel as it does for a card. It is loaded
 // only when the panel is opened, then cached by the browser.
 // Usage: node scripts/split-frontend.mjs [--check]
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { splitI18n } from "./i18n-split.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const [domain] = readdirSync(`${root}custom_components`);
+const domain = readdirSync(`${root}custom_components`, { withFileTypes: true }).find(
+  (d) => d.isDirectory() && !d.name.startsWith(".") && existsSync(`${root}custom_components/${d.name}/manifest.json`),
+)?.name;
+if (!domain) throw new Error("No integration directory with manifest.json found under custom_components/");
 const { version } = JSON.parse(readFileSync(`${root}custom_components/${domain}/manifest.json`, "utf8"));
 const check = process.argv.includes("--check");
 const source = `${root}custom_components/${domain}/frontend`;
