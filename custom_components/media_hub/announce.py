@@ -39,6 +39,8 @@ def changes(before: list[dict[str, Any]] | None, after: list[dict[str, Any]]) ->
     out = []
     for req in after:
         rid, status = req.get("id"), req.get("status")
+        if rid is None:
+            continue
         if rid not in old:
             if isinstance(rid, int) and rid < newest:
                 continue
@@ -91,10 +93,16 @@ def phones_of(hass: HomeAssistant, person: str) -> list[str]:
         if entry is None or entry.platform != "mobile_app" or not entry.device_id:
             continue
         device = dev.async_get(entry.device_id)
-        name = device and (device.name_by_user or device.name)
-        service = f"mobile_app_{slugify(name)}" if name else None
-        if service and hass.services.has_service("notify", service) and service not in out:
-            out.append(service)
+        if not device:
+            continue
+        for name in (device.name, device.name_by_user):
+            if not name:
+                continue
+            service = f"mobile_app_{slugify(name)}"
+            if hass.services.has_service("notify", service):
+                if service not in out:
+                    out.append(service)
+                break
     return out
 
 
@@ -107,17 +115,20 @@ async def notify(hass: HomeAssistant, people: list[str], event: str, req: dict[s
     texts = await async_get_translations(hass, language, "exceptions", [DOMAIN])
     key = f"component.{DOMAIN}.exceptions.{NOTIFIED[event]}.message"
     message = str(texts.get(key) or "{title}").replace("{title}", str(req.get("title") or ""))
-    try:
-        if hass.services.has_service("notify_hub", "send"):
+    if hass.services.has_service("notify_hub", "send"):
+        try:
             await hass.services.async_call(
                 "notify_hub",
                 "send",
                 {"message": message, "title": TITLE, "people": people, "source": TITLE, "priority": "info"},
                 blocking=True,
             )
-            return
-        for person in people:
-            for service in phones_of(hass, person):
+        except Exception:  # noqa: BLE001 - a notification failing never stops the hub
+            _LOGGER.warning("Could not notify %s about %s", people, req.get("title"), exc_info=True)
+        return
+    for person in people:
+        for service in phones_of(hass, person):
+            try:
                 await hass.services.async_call("notify", service, {"message": message, "title": TITLE}, blocking=True)
-    except Exception:  # noqa: BLE001 - a notification failing never stops the hub
-        _LOGGER.warning("Could not notify %s about %s", people, req.get("title"), exc_info=True)
+            except Exception:  # noqa: BLE001 - one device failing never blocks the others
+                _LOGGER.warning("Could not notify %s (%s) about %s", person, service, req.get("title"), exc_info=True)

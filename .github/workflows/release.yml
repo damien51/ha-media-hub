@@ -74,9 +74,12 @@ jobs:
 
       - name: Build zip and notes
         if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
         run: |
-          (cd custom_components/media_hub && zip -r ../../media_hub.zip . -x "__pycache__/*" "AGENT.md")
-          .github/scripts/release-notes.sh "${{ steps.version.outputs.version }}" "${{ steps.version.outputs.previous }}" > notes.md
+          (cd custom_components/media_hub && zip -r ../../media_hub.zip . -x "__pycache__/*" "*/__pycache__/*" "*.pyc" "*.pyo" ".DS_Store" "*/.DS_Store" "AGENT.md")
+          .github/scripts/release-notes.sh "$VERSION" "$PREVIOUS" > notes.md
           test -s notes.md
 
       - name: Hand the files over to the release job

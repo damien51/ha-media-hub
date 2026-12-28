@@ -4,7 +4,7 @@
 // the code stay as written. A translation table (one file per language in an i18n/ folder, gathered by a table file)
 // is rebuilt into a single object literal, the table scripts/i18n-split.mjs splits per language.
 // No dependency; the result is parsed as a classic script (no import/export may be left).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
@@ -45,7 +45,7 @@ const table = (path, code) => {
       const key = e[1] || e[2];
       return `  ${e[1] ? JSON.stringify(key) : key}: ${literal(e[3] || key, e[4])},`;
     });
-    out = out.replace(m[0], `${m[1]} ${m[2]} = {\n${entries.join("\n")}\n};`);
+    out = out.replace(m[0], () => `${m[1]} ${m[2]} = {\n${entries.join("\n")}\n};`);
   }
   return out;
 };
@@ -65,12 +65,21 @@ const moduleCode = (path) => {
 export const bundle = (entry = "src/index.js") => {
   const path = `${root}${entry}`;
   const parts = [...readFileSync(path, "utf8").matchAll(SIDE)].map((m) => moduleCode(join(dirname(path), m[1])));
+  if (!parts.length) throw new Error(`${entry}: no module imports found`);
   const code = `${parts.map((p) => p.replace(/\n+$/, "")).join("\n\n")}\n`;
   // no import/export statement may be left (a card may use import.meta, so it is parsed as a module)
   const ast = parse(code, { ecmaVersion: "latest", sourceType: "module" });
   const left = ast.body.find((n) => /^(Import|Export)/.test(n.type));
   if (left) throw new Error(`${entry}: ${left.type} left in the bundle at ${code.slice(0, left.start).split("\n").length}`);
   return code;
+};
+
+export const findDomain = (base = root) => {
+  const domain = readdirSync(`${base}custom_components`, { withFileTypes: true }).find(
+    (d) => d.isDirectory() && !d.name.startsWith(".") && existsSync(`${base}custom_components/${d.name}/manifest.json`),
+  )?.name;
+  if (!domain) throw new Error("No integration directory with manifest.json found under custom_components/");
+  return domain;
 };
 
 // The source of src/<name>.js, or of src/<name>/ once split into modules (entry src/<name>/index.js).

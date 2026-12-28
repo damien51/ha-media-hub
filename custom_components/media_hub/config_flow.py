@@ -32,7 +32,8 @@ async def validate(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
     """The errors of the form (empty: fine). No address: no Seerr, nothing to check."""
     url = normalize_url(data.get(CONF_SEERR_URL, ""))
     key = str(data.get(CONF_SEERR_KEY) or "").strip()
-    if not url and not key:
+    typed = str(data.get(CONF_SEERR_URL) or "").strip()
+    if not url and not key and not typed:
         return {}
     if not url:
         return {CONF_SEERR_URL: "url_required"}
@@ -53,17 +54,20 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
     out[CONF_SEERR_URL] = normalize_url(out.get(CONF_SEERR_URL, ""))
     out[CONF_SEERR_KEY] = str(out.get(CONF_SEERR_KEY) or "").strip()
+    if CONF_UPCOMING_DAYS in out and out[CONF_UPCOMING_DAYS] not in (None, ""):
+        out[CONF_UPCOMING_DAYS] = int(out[CONF_UPCOMING_DAYS])
     return out
 
 
-def _seerr_schema(values: dict[str, Any]) -> dict[Any, Any]:
+def _seerr_schema(values: dict[str, Any], *, include_key_suggestion: bool = True) -> dict[Any, Any]:
+    key_desc = {"suggested_value": values.get(CONF_SEERR_KEY, "")} if include_key_suggestion else None
     return {
         vol.Optional(
             CONF_SEERR_URL, description={"suggested_value": values.get(CONF_SEERR_URL, "")}
         ): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.URL)),
-        vol.Optional(
-            CONF_SEERR_KEY, description={"suggested_value": values.get(CONF_SEERR_KEY, "")}
-        ): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        vol.Optional(CONF_SEERR_KEY, description=key_desc): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
         vol.Optional(CONF_VERIFY_SSL, default=values.get(CONF_VERIFY_SSL, True)): bool,
     }
 
@@ -92,13 +96,28 @@ class MediaHubOptionsFlow(OptionsFlow):
         current = {**self.config_entry.data, **self.config_entry.options}
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = await validate(self.hass, user_input)
+            merged_input = dict(user_input)
+            if (
+                normalize_url(merged_input.get(CONF_SEERR_URL, ""))
+                and not str(merged_input.get(CONF_SEERR_KEY) or "").strip()
+            ):
+                merged_input[CONF_SEERR_KEY] = current.get(CONF_SEERR_KEY, "")
+            errors = await validate(self.hass, merged_input)
             if not errors:
+                cleaned = _clean(merged_input)
+                # Drop rotated/cleared credentials from entry.data so old keys do not linger on disk.
+                if cleaned[CONF_SEERR_URL] != self.config_entry.data.get(CONF_SEERR_URL, "") or cleaned[
+                    CONF_SEERR_KEY
+                ] != self.config_entry.data.get(CONF_SEERR_KEY, ""):
+                    new_data = dict(self.config_entry.data)
+                    new_data[CONF_SEERR_URL] = cleaned[CONF_SEERR_URL]
+                    new_data[CONF_SEERR_KEY] = cleaned[CONF_SEERR_KEY]
+                    self.hass.config_entries.async_update_entry(self.config_entry, data=new_data)
                 # The settings kept in the options but not in this form (the users' Seerr accounts) stay.
-                return self.async_create_entry(data={**self.config_entry.options, **_clean(user_input)})
+                return self.async_create_entry(data={**self.config_entry.options, **cleaned})
         values = user_input or current
         schema = {
-            **_seerr_schema(values),
+            **_seerr_schema(values, include_key_suggestion=False),
             vol.Optional(CONF_REQUESTS, default=values.get(CONF_REQUESTS, REQUESTS_EVERYONE)): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=list(REQUESTS_FOR), translation_key=CONF_REQUESTS)
             ),

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.15.3 - 2026-12-28
+
+### Fixes
+
+- Calendar: a release at midnight sharp keeps its time, and `calendar.media_hub_upcoming` turns on and off at the start and the end of each event.
+- Playback: a title partly available can be played, an only player is picked at once, and a player that refuses says so.
+- Storage: SABnzbd's free and total space make one line, and a disk seen through several folders counts once in the free space.
+- Downloads: torrents that only seed are left out; NZBGet's speed and free space are read.
+- Age limits: the strictest rating of a country is used, more countries' ratings are known (Canada, Australia, Hong Kong, Mexico), and a title hidden by a limit gives away nothing more.
+- Now playing: a user only sees the players they may see in Home Assistant.
+- The options no longer send Seerr's API key back to the browser: leave it empty to keep it.
+- The diagnostics hide the users, the messages and the folders.
+- Seerr's, SABnzbd's and NZBGet's answers are limited in size, and the posters no longer follow redirects.
+- One notification, not two, when a request is approved and available at once.
+- Panel: the rating stars stand out more, better use with a keyboard, a screen reader and reduced motion, and no more jump of the page when the header folds on a phone with a notch.
+- Faster refresh: Seerr, the *arr apps and the download clients are read at the same time.
+
 ## 1.15.2 - 2026-12-25
 
 ### Fixes

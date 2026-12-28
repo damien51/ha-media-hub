@@ -17,7 +17,7 @@ request:
           max: 99999999
           mode: box
     seasons:
-      example: "[1, 2]"
+      example: [1, 2]
       selector:
         object:
     is_4k:

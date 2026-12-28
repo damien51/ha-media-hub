@@ -8,6 +8,8 @@ administrators keep requests for themselves). Administrators only: approve and d
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any
@@ -17,7 +19,7 @@ from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from . import collect
 from .const import (
@@ -46,12 +48,34 @@ from .hub import MediaHub
 
 Handler = Callable[[HomeAssistant, websocket_api.ActiveConnection, dict[str, Any], MediaHub], Awaitable[None]]
 
+_LOGGER = logging.getLogger(__name__)
+_LANG = vol.Match(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$")
+_TRANSPORT_ERR = re.compile(
+    r"cannot connect|clientconnector|server disconnected|connection (?:refused|reset)|ssl:|certificate|"
+    r"name or service not known|timeouterror|timed out|invalid address|too many times|not json",
+    re.IGNORECASE,
+)
+
+
+def _int_not_bool(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise vol.Invalid("expected an integer")
+    return value
+
+
+def _public_error(err: HomeAssistantError, admin: bool) -> str:
+    msg = str(err) or type(err).__name__
+    if admin or not _TRANSPORT_ERR.search(msg):
+        return msg
+    _LOGGER.debug("Sanitized error sent to non-admin: %s", msg)
+    return "Seerr could not be reached"
+
 
 # A title of the panel: its type, its TMDB id and the language to read it in.
 _TITLE = {
     vol.Required("media_type"): vol.In(MEDIA_TYPES),
-    vol.Required("tmdb_id"): vol.All(int, vol.Range(min=1)),
-    vol.Optional("language"): str,
+    vol.Required("tmdb_id"): vol.All(_int_not_bool, vol.Range(min=1)),
+    vol.Optional("language"): _LANG,
 }
 
 
@@ -73,8 +97,10 @@ def _with_hub(func: Handler) -> Callable[[HomeAssistant, websocket_api.ActiveCon
             return
         try:
             await func(hass, connection, msg, hub)
+        except Unauthorized as err:
+            connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err) or "Unauthorized")
         except HomeAssistantError as err:
-            connection.send_error(msg["id"], "failed", str(err) or type(err).__name__)
+            connection.send_error(msg["id"], "failed", _public_error(err, _admin(connection)))
 
     return wrapper
 
@@ -138,10 +164,21 @@ async def _blocked(
 @_with_hub
 async def ws_state(hass, connection, msg, hub) -> None:
     """Streams, downloads, coming up, requests, disks, libraries, services; the settings for administrators."""
-    connection.send_result(msg["id"], await hub.async_state(admin=_admin(connection), user_id=_user_id(connection)))
+    admin = _admin(connection)
+    state = await hub.async_state(admin=admin, user_id=_user_id(connection))
+    if not admin and state.get("age_limit") is None and connection.user:
+        streams = state.get("streams") or {}
+        sessions = streams.get("sessions") or []
+        perms = connection.user.permissions
+        kept = [s for s in sessions if not s.get("player") or perms.check_entity(s["player"], POLICY_READ)]
+        if len(kept) != len(sessions):
+            state = {**state, "streams": {**streams, "sessions": kept}}
+            if streams.get("tautulli") is None:
+                state["counts"] = {**(state.get("counts") or {}), "streams": len(kept)}
+    connection.send_result(msg["id"], state)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/home", vol.Optional("language"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/home", vol.Optional("language"): _LANG})
 @websocket_api.async_response
 @_with_hub
 async def ws_home(hass, connection, msg, hub) -> None:
@@ -151,16 +188,14 @@ async def ws_home(hass, connection, msg, hub) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/search",
-        vol.Required("query"): vol.All(str, vol.Length(min=1, max=100)),
-        vol.Optional("language"): str,
+        vol.Required("query"): vol.All(str, str.strip, vol.Length(min=1, max=100)),
+        vol.Optional("language"): _LANG,
     }
 )
 @websocket_api.async_response
 @_with_hub
 async def ws_search(hass, connection, msg, hub) -> None:
-    connection.send_result(
-        msg["id"], await hub.search(msg["query"].strip(), msg.get("language"), _limit(hub, connection))
-    )
+    connection.send_result(msg["id"], await hub.search(msg["query"], msg.get("language"), _limit(hub, connection)))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/details", **_TITLE})
@@ -174,7 +209,12 @@ async def ws_details(hass, connection, msg, hub) -> None:
 
 
 def _players(hass, connection, details, ids):
-    if details.get("blocked") or details.get("status") != "available" or not ids:
+    if (
+        not connection.user
+        or details.get("blocked")
+        or details.get("status") not in ("available", "partial")
+        or not ids
+    ):
         return []
     permissions = connection.user.permissions
     return [
@@ -199,30 +239,42 @@ async def ws_play(hass, connection, msg, hub) -> None:
         kind, content = "plex", json.dumps({"rating_key": int(ids["plex"])})
     else:
         kind, content = ("movie" if msg["media_type"] == "movie" else "tvshow"), ids["jellyfin"]
-    await hass.services.async_call(
-        "media_player",
-        "play_media",
-        {
-            "entity_id": target["entity_id"],
-            "media_content_type": kind,
-            "media_content_id": content,
-        },
-        blocking=True,
-        context=connection.context(msg),
-    )
+    try:
+        await hass.services.async_call(
+            "media_player",
+            "play_media",
+            {
+                "entity_id": target["entity_id"],
+                "media_content_type": kind,
+                "media_content_id": content,
+            },
+            blocking=True,
+            context=connection.context(msg),
+        )
+    except Unauthorized:
+        raise
+    except Exception as err:  # noqa: BLE001 - surface clean WS error instead of unhandled traceback
+        _LOGGER.debug("Playback failed on %s: %s", target["entity_id"], err)
+        connection.send_error(msg["id"], "play_failed", "Could not start playback on this player")
+        return
     connection.send_result(msg["id"], {"ok": True})
+
+
+_TARGET_FIELDS = {
+    vol.Optional("seasons"): [vol.All(_int_not_bool, vol.Range(min=1))],
+    vol.Optional("server_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
+    vol.Optional("profile_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
+    vol.Optional("root_folder"): str,
+}
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/request",
         vol.Required("media_type"): vol.In(MEDIA_TYPES),
-        vol.Required("tmdb_id"): vol.All(int, vol.Range(min=1)),
-        vol.Optional("seasons"): [vol.All(int, vol.Range(min=1))],
+        vol.Required("tmdb_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Optional("is_4k", default=False): bool,
-        vol.Optional("server_id"): int,
-        vol.Optional("profile_id"): int,
-        vol.Optional("root_folder"): str,
+        **_TARGET_FIELDS,
     }
 )
 @websocket_api.async_response
@@ -261,7 +313,7 @@ async def ws_request_options(hass, connection, msg, hub) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/moderate",
-        vol.Required("request_id"): vol.All(int, vol.Range(min=1)),
+        vol.Required("request_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Required("approve"): bool,
     }
 )
@@ -292,8 +344,10 @@ async def ws_users(hass, connection, msg, hub) -> None:
     {
         vol.Required("type"): f"{DOMAIN}/save",
         vol.Optional(CONF_REQUESTS): vol.In(REQUESTS_FOR),
-        vol.Optional(CONF_UPCOMING_DAYS): vol.All(int, vol.Range(min=MIN_UPCOMING_DAYS, max=MAX_UPCOMING_DAYS)),
-        vol.Optional(CONF_USERS): {str: vol.Any(None, "", vol.All(int, vol.Range(min=1)))},
+        vol.Optional(CONF_UPCOMING_DAYS): vol.All(
+            _int_not_bool, vol.Range(min=MIN_UPCOMING_DAYS, max=MAX_UPCOMING_DAYS)
+        ),
+        vol.Optional(CONF_USERS): {str: vol.Any(None, "", vol.All(_int_not_bool, vol.Range(min=1)))},
         vol.Optional(CONF_LIMITS): {str: vol.Any(None, "", vol.In(AGE_LIMITS))},
         vol.Optional(CONF_NOTIFY): bool,
         vol.Optional(CONF_PHONE_HEADER): vol.In(PHONE_HEADERS),
@@ -329,36 +383,51 @@ async def ws_related(hass, connection, msg, hub) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/collection",
-        vol.Required("collection_id"): vol.All(int, vol.Range(min=1)),
-        vol.Optional("language"): str,
+        vol.Required("collection_id"): vol.All(_int_not_bool, vol.Range(min=1)),
+        vol.Optional("language"): _LANG,
     }
 )
 @websocket_api.async_response
 @_with_hub
 async def ws_collection(hass, connection, msg, hub) -> None:
     """A movie collection's films (a title's page)."""
-    result = await hub.collection(msg["collection_id"], msg.get("language"), _limit(hub, connection))
+    limit = _limit(hub, connection)
+    result = await hub.collection(msg["collection_id"], msg.get("language"), limit)
+    if limit is not None and not result.get("parts"):
+        result = {**result, "name": ""}
     connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/person",
-        vol.Required("person_id"): vol.All(int, vol.Range(min=1)),
-        vol.Optional("language"): str,
+        vol.Required("person_id"): vol.All(_int_not_bool, vol.Range(min=1)),
+        vol.Optional("language"): _LANG,
     }
 )
 @websocket_api.async_response
 @_with_hub
 async def ws_person(hass, connection, msg, hub) -> None:
-    connection.send_result(msg["id"], await hub.person(msg["person_id"], msg.get("language"), _limit(hub, connection)))
+    limit = _limit(hub, connection)
+    result = await hub.person(msg["person_id"], msg.get("language"), limit)
+    if limit is not None and result.get("adult"):
+        result = {
+            **result,
+            "name": "",
+            "photo": None,
+            "biography": "",
+            "known_for": "",
+            "birthday": None,
+            "titles": [],
+        }
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/filters",
         vol.Required("media_type"): vol.In(MEDIA_TYPES),
-        vol.Optional("language"): str,
+        vol.Optional("language"): _LANG,
     }
 )
 @websocket_api.async_response
@@ -373,12 +442,12 @@ async def ws_filters(hass, connection, msg, hub) -> None:
         vol.Required("type"): f"{DOMAIN}/browse",
         vol.Required("media_type"): vol.In(MEDIA_TYPES),
         vol.Optional("ranking", default="popular"): vol.In(BROWSE_RANKINGS),
-        vol.Optional("genre"): vol.All(int, vol.Range(min=1)),
-        vol.Optional("provider"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("genre"): vol.All(_int_not_bool, vol.Range(min=1)),
+        vol.Optional("provider"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Optional("decade"): vol.In(BROWSE_DECADES),
         vol.Optional("min_rating"): vol.In(BROWSE_RATINGS),
-        vol.Optional("page", default=1): vol.All(int, vol.Range(min=1, max=BROWSE_MAX_PAGE)),
-        vol.Optional("language"): str,
+        vol.Optional("page", default=1): vol.All(_int_not_bool, vol.Range(min=1, max=BROWSE_MAX_PAGE)),
+        vol.Optional("language"): _LANG,
     }
 )
 @websocket_api.async_response
@@ -410,13 +479,10 @@ async def ws_me(hass, connection, msg, hub) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/manage",
-        vol.Required("request_id"): vol.All(int, vol.Range(min=1)),
+        vol.Required("request_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Required("action"): vol.In(("retry", "delete", "update")),
         vol.Optional("media_type"): vol.In(MEDIA_TYPES),
-        vol.Optional("seasons"): [vol.All(int, vol.Range(min=1))],
-        vol.Optional("server_id"): int,
-        vol.Optional("profile_id"): int,
-        vol.Optional("root_folder"): str,
+        **_TARGET_FIELDS,
     }
 )
 @websocket_api.async_response
@@ -442,11 +508,11 @@ async def ws_manage(hass, connection, msg, hub) -> None:
     {
         vol.Required("type"): f"{DOMAIN}/report",
         vol.Required("media_type"): vol.In(MEDIA_TYPES),
-        vol.Required("tmdb_id"): vol.All(int, vol.Range(min=1)),
+        vol.Required("tmdb_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Required("kind"): vol.In(tuple(ISSUE_KINDS)),
-        vol.Required("message"): vol.All(str, vol.Length(min=1, max=2000)),
-        vol.Optional("season"): vol.All(int, vol.Range(min=0)),
-        vol.Optional("episode"): vol.All(int, vol.Range(min=0)),
+        vol.Required("message"): vol.All(str, str.strip, vol.Length(min=1, max=2000)),
+        vol.Optional("season"): vol.All(_int_not_bool, vol.Range(min=0)),
+        vol.Optional("episode"): vol.All(_int_not_bool, vol.Range(min=0)),
     }
 )
 @websocket_api.async_response
@@ -472,7 +538,7 @@ async def ws_report(hass, connection, msg, hub) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/issue_status",
-        vol.Required("issue_id"): vol.All(int, vol.Range(min=1)),
+        vol.Required("issue_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Required("resolved"): bool,
     }
 )
@@ -488,7 +554,7 @@ async def ws_issue_status(hass, connection, msg, hub) -> None:
     {
         vol.Required("type"): f"{DOMAIN}/torrent",
         vol.Required("entry_id"): str,
-        vol.Required("torrent_id"): vol.All(int, vol.Range(min=0)),
+        vol.Required("torrent_id"): vol.All(_int_not_bool, vol.Range(min=0)),
         vol.Required("start"): bool,
     }
 )

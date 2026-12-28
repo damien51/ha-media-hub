@@ -90,7 +90,7 @@ export var MHP_STYLES = `
   .art .score { position: absolute; bottom: 7px; right: 7px; display: inline-flex; align-items: center; gap: 3px; border-radius: 999px;
     padding: 3px 8px 3px 6px; font-size: 11px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55);
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-  .art .score svg { width: 12px; height: 12px; fill: var(--warning-color, #ffb300); }
+  .art .score svg { width: 12px; height: 12px; fill: #f5c518; }
   .art .initial { font-size: 34px; font-weight: 700; color: rgba(255,255,255,.85); }
   .poster:hover .art { transform: translateY(-2px); transition: transform .15s; }
   .poster > .tag { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); box-sizing: border-box; border-radius: 11px; white-space: normal; text-align: start; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -322,7 +322,7 @@ export var MHP_STYLES = `
   .scrim { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.4); }
   .scrim.entering { animation: mhp-fade .16s ease-out; }
   .drawer { position: fixed; z-index: 11; top: 0; right: 0; bottom: 0; width: min(520px, 100%); overflow-y: auto; box-sizing: border-box;
-            display: flex; flex-direction: column; gap: 14px; padding: 0 22px 28px; background: var(--card-background-color, #fff); color: var(--primary-text-color);
+            display: flex; flex-direction: column; gap: 14px; padding: 0 22px calc(28px + env(safe-area-inset-bottom, 0px)); background: var(--card-background-color, #fff); color: var(--primary-text-color);
             box-shadow: -8px 0 30px rgba(0,0,0,.25); }
   .drawer.entering { animation: mhp-slide .16s ease-out; }
   @keyframes mhp-fade { from { opacity: 0; } }
@@ -335,8 +335,8 @@ export var MHP_STYLES = `
   .art.big { flex: none; width: 116px; }
   .dtxt { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-bottom: 4px; }
   .dtxt h1 { margin: 0; font-size: 22px; line-height: 1.2; }
-  .rating { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; color: #e8a400; }
-  .rating .ic { width: 16px; height: 16px; }
+  .rating { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; color: var(--primary-text-color); }
+  .rating .ic { width: 16px; height: 16px; fill: #f5c518; }
   .tagline { margin: 0; font-style: italic; color: var(--secondary-text-color); }
   .overview { margin: 0; font-size: 14px; line-height: 1.55; }
   .block { display: flex; flex-direction: column; gap: 8px; }
@@ -362,7 +362,7 @@ export var MHP_STYLES = `
   .season.taken { cursor: default; opacity: .7; }
   .adv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .adv .check { grid-column: 1 / -1; }
-  .dact { position: sticky; bottom: 0; z-index: 2; margin: 0 -22px; padding: 12px 22px; background: var(--card-background-color, #fff);
+  .dact { position: sticky; bottom: 0; z-index: 2; margin: 0 -22px; padding: 12px 22px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--card-background-color, #fff);
           border-top: 1px solid var(--divider-color, rgba(127,127,127,.15)); display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .dact .btn.link { align-self: center; }
   .btn.disclose { align-self: flex-start; }
@@ -428,9 +428,9 @@ export var MHP_STYLES = `
   .quota .sub { margin-right: 4px; }
   .chip.static.t-bad { color: var(--bad); }
   .wrapline { white-space: normal; }
-  .toast { position: fixed; z-index: 12; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; font-size: 13px;
+  .toast { position: fixed; z-index: 12; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; font-size: 13px;
            background: var(--primary-text-color); color: var(--primary-background-color); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
   .toast[hidden] { display: none; }
   @media (max-width: 600px) { .wrap { padding: 14px 12px 32px; } .tabbar { padding: 0 12px; } .bar { left: 12px; right: 12px; } .pill { display: none; } }
-  @media (prefers-reduced-motion: reduce) { .poster:hover .art { transform: none; } .scrim.entering, .drawer.entering { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .poster:hover .art { transform: none; } .scrim.entering, .drawer.entering, .round.spinning .ic, .btn.spin .ic { animation: none; } .browse .fold { transition: none; } }
 `;

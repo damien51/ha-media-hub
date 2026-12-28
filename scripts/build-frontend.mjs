@@ -5,10 +5,10 @@
 // Usage: node scripts/build-frontend.mjs
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { bundle } from "./bundle.mjs";
+import { bundle, findDomain } from "./bundle.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const [domain] = readdirSync(`${root}custom_components`);
+const domain = findDomain(root);
 const out = `${root}custom_components/${domain}/frontend`;
 mkdirSync(out, { recursive: true }); // a fresh checkout has no frontend/ folder when every file in it is assembled
 

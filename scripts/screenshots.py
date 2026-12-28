@@ -424,7 +424,7 @@ def mount(page, theme, tab, width=1100):
     page.evaluate("history.replaceState(null, '', '/')")
     page.set_content(page_html(theme, width))
     page.add_script_tag(content=MOCK_WS)
-    page.add_script_tag(content=(FRONTEND / "media-hub-panel.js").read_text())
+    page.add_script_tag(content=(FRONTEND / "media-hub-panel.js").read_text(encoding="utf-8"))
     page.evaluate(
         """async ([h, state, rows, detail, users, options, search, tab]) => {
              h.callWS = mhMock(state, rows, detail, users, options, search); h.callService = async () => {};

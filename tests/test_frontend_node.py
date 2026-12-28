@@ -19,15 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
 def test_frontend_node_tests() -> None:
     """Run the frontend's Node tests."""
+    tests = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "test").glob("*.test.mjs"))
+    assert tests, "no frontend Node tests found"
     run = subprocess.run(
-        [
-            "node",
-            "--test",
-            "test/i18n-race.test.mjs",
-            "test/charter.test.mjs",
-            "test/available.test.mjs",
-            "test/scene.test.mjs",
-        ],
+        ["node", "--test", *tests],
         cwd=ROOT,
         capture_output=True,
         text=True,

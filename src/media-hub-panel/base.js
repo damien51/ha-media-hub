@@ -6,7 +6,7 @@
  * an illustrated header across the whole width, the tabs under it, the current tab in the address.
  * https://github.com/juju35/ha-media-hub
  */
-export var MEDIA_HUB_PANEL_VERSION = '1.15.2';
+export var MEDIA_HUB_PANEL_VERSION = '1.15.3';
 
 export var MHP_TABS = ['home', 'requests', 'issues', 'calendar', 'downloads', 'server', 'settings'];
 // The Settings tab is the administrators' only.
@@ -71,6 +71,7 @@ export var mhpEp = (s, e) => (s != null && e != null ? `S${String(s).padStart(2,
 export var mhpBytes = (b) => {
   var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   var v = Number(b);
+  if (!Number.isFinite(v) || v < 0) return '0 B';
   var u = 0;
   while (v >= 1024 && u < units.length - 1) {
     v /= 1024;

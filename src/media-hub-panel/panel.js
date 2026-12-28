@@ -51,9 +51,10 @@ function mhpContrast(el, hass) {
 const MHP_HOME_MS = 30 * 60 * 1000;
 // A selector finding a control again once its part is rewritten: its first data-* attributes (data-season="2",
 // data-pick="profile_id", data-act + data-id…).
+const mhpCssEscape = (v) => (globalThis.CSS?.escape ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`));
 const mhpFocusKey = (el) => {
-  const attrs = [...el.attributes].filter((a) => a.name.startsWith("data-")).slice(0, 2);
-  return attrs.length ? `${el.localName}${attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join("")}` : null;
+  const attrs = [...el.attributes].filter((a) => a.name.startsWith("data-")).slice(0, 3);
+  return attrs.length ? `${el.localName}${attrs.map((a) => `[${a.name}="${mhpCssEscape(a.value)}"]`).join("")}` : null;
 };
 // Items grouped by their day, in order (the undated ones under "later").
 const mhpByDay = (items) => {
@@ -70,16 +71,61 @@ const MHP_HISTORY_FIRST = 10;
 // The pages read after the ones shown, to find an available title for "Surprise me".
 const MHP_SURPRISE_PAGES = 4;
 // A size: one decimal under 100, none above.
-const mhpSize = (v, unit) => (v == null ? "" : `${Number(v) < 100 ? Number(v).toFixed(1) : Math.round(Number(v))} ${unit || ""}`.trim());
-const MHP_DISK_GB = { B: 1e-9, KB: 1e-6, MB: 1e-3, GB: 1, TB: 1e3, KIB: 1.024e-6, MIB: 1.048576e-3, GIB: 1.073741824, TIB: 1099.511627776 };
-const mhpTotalFree = (disks) => {
-  if (!disks.length) return "—";
-  const units = new Set(disks.map((x) => String(x.unit || "").trim().toUpperCase()));
-  if (units.size === 1) return mhpSize(disks.reduce((sum, x) => sum + Number(x.free || 0), 0), disks[0].unit);
-  let gb = 0;
-  for (const x of disks) {
+const mhpSize = (v, unit) => {
+  if (v == null || !Number.isFinite(Number(v))) return "";
+  return `${Number(v) < 100 ? Number(v).toFixed(1) : Math.round(Number(v))} ${unit || ""}`.trim();
+};
+const mhpRating = (value, lang) => {
+  const v = Number(value);
+  if (!Number.isFinite(v) || v <= 0) return "";
+  try {
+    return v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  } catch (_err) {
+    return v.toFixed(1);
+  }
+};
+const MHP_DISK_GB = { B: 1e-9, KB: 1e-6, MB: 1e-3, GB: 1, TB: 1e3, PB: 1e6, KIB: 1.024e-6, MIB: 1.048576e-3, GIB: 1.073741824, TIB: 1099.511627776, PIB: 1125899.906842624 };
+const mhpUniqueDisks = (disks) => {
+  const withTotal = [];
+  const withoutTotal = [];
+  const out = [];
+  for (const x of disks || []) {
+    const free = Number(x.free || 0);
     const factor = MHP_DISK_GB[String(x.unit || "GB").trim().toUpperCase()];
-    if (factor == null) return mhpSize(disks.reduce((sum, d) => sum + Number(d.free || 0), 0), disks[0].unit);
+    if (!Number.isFinite(free) || factor == null) {
+      out.push(x);
+      continue;
+    }
+    const freeKey = Math.round(free * factor * 10);
+    const total = x.total != null && Number.isFinite(Number(x.total)) && Number(x.total) > 0 ? Number(x.total) : 0;
+    if (total > 0) withTotal.push({ x, freeKey, totalKey: Math.round(total * factor * 10) });
+    else withoutTotal.push({ x, freeKey });
+  }
+  const seen = new Set();
+  const seenFree = new Set();
+  for (const item of withTotal) {
+    const key = `${item.freeKey}|${item.totalKey}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    seenFree.add(item.freeKey);
+    out.push(item.x);
+  }
+  for (const item of withoutTotal) {
+    if (seenFree.has(item.freeKey)) continue;
+    seenFree.add(item.freeKey);
+    out.push(item.x);
+  }
+  return out;
+};
+const mhpTotalFree = (disks) => {
+  const unique = mhpUniqueDisks(disks);
+  if (!unique.length) return "—";
+  const units = new Set(unique.map((x) => String(x.unit || "").trim().toUpperCase()));
+  if (units.size === 1) return mhpSize(unique.reduce((sum, x) => sum + Number(x.free || 0), 0), unique[0].unit);
+  let gb = 0;
+  for (const x of unique) {
+    const factor = MHP_DISK_GB[String(x.unit || "GB").trim().toUpperCase()];
+    if (factor == null) return mhpSize(unique.reduce((sum, d) => sum + Number(d.free || 0), 0), unique[0].unit);
     gb += Number(x.free || 0) * factor;
   }
   return gb >= 1000 ? mhpSize(gb / 1000, "TB") : mhpSize(gb, "GB");
@@ -87,7 +133,7 @@ const mhpTotalFree = (disks) => {
 // The share of the disks in use (0 to 1), or null when no disk tells its size.
 const mhpUsed = (disks) => {
   const sum = { free: 0, total: 0 };
-  for (const x of disks) {
+  for (const x of mhpUniqueDisks(disks)) {
     const factor = MHP_DISK_GB[String(x.unit || "GB").trim().toUpperCase()];
     if (!x.total || factor == null) continue;
     sum.free += Number(x.free || 0) * factor;
@@ -142,16 +188,24 @@ export class MediaHubPanel extends HTMLElement {
     const id = this._sensor && hass.states[this._sensor]?.attributes?.media_hub ? this._sensor : Object.keys(hass.states).find((k) => k.startsWith("sensor.") && hass.states[k]?.attributes?.media_hub);
     this._sensor = id || "";
     const stamp = id ? hass.states[id].attributes.stamp : "";
-    const look = `${!!hass.themes?.darkMode}|${this._lang()}`;
+    const dark = !!hass.themes?.darkMode;
+    const lang = this._lang();
     if (first || stamp !== this._stamp) {
       this._stamp = stamp;
-      this._look = look;
+      this._darkLook = dark;
+      this._langLook = lang;
       this._load();
-    } else if (look !== this._look) {
-      this._look = look;
+    } else if (lang !== this._langLook) {
+      this._langLook = lang;
+      this._darkLook = dark;
       this._rows = null;
+      this._browse.filters = {};
       this._render();
       this._loadHome();
+      if (this._tab === "home" && this._data?.seerr?.configured) this._loadFilters();
+    } else if (dark !== this._darkLook) {
+      this._darkLook = dark;
+      this._render();
     }
   }
 
@@ -173,6 +227,9 @@ export class MediaHubPanel extends HTMLElement {
     document.addEventListener("visibilitychange", this._onVis);
     this._path = location.pathname;
     this._closing = false;
+    // Back in the page: what was being read when it left was dropped.
+    if (this._left) this._load();
+    this._left = false;
     this._onPop = this._onPop || (() => this._followUrl());
     if (this._linked) this._followUrl();
     this._onEsc =
@@ -198,6 +255,7 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._left = true;
     this._fold?.detach();
     this._fold = null;
     this._tabRO?.disconnect();
@@ -241,12 +299,12 @@ export class MediaHubPanel extends HTMLElement {
     const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     try {
       const data = await this._hass.callWS({ type: "media_hub/state" });
-      if (this._loadSeq !== seq) return;
+      if (this._loadSeq !== seq || this.isConnected === false) return;
       this._data = data;
       this._done = {};
       this._error = "";
     } catch (err) {
-      if (this._loadSeq !== seq) return;
+      if (this._loadSeq !== seq || this.isConnected === false) return;
       this._error = err?.message || String(err);
     }
     this._render(true);
@@ -261,9 +319,13 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   async _loadMe() {
+    const seq = (this._meSeq = (this._meSeq || 0) + 1);
     try {
-      this._me = await this._hass.callWS({ type: "media_hub/me" });
+      const me = await this._hass.callWS({ type: "media_hub/me" });
+      if (this._meSeq !== seq || this.isConnected === false) return;
+      this._me = me;
     } catch (_err) {
+      if (this._meSeq !== seq || this.isConnected === false) return;
       this._me = null;
     }
     this._render();
@@ -272,10 +334,15 @@ export class MediaHubPanel extends HTMLElement {
   async _loadFilters() {
     const b = this._browse;
     const kind = b.kind;
+    this._filterSeq = this._filterSeq || {};
+    const seq = (this._filterSeq[kind] = (this._filterSeq[kind] || 0) + 1);
     b.filters[kind] = b.filters[kind] || {};
     try {
-      b.filters[kind] = await this._hass.callWS({ type: "media_hub/filters", media_type: kind, language: this._lang() });
+      const res = await this._hass.callWS({ type: "media_hub/filters", media_type: kind, language: this._lang() });
+      if (this._filterSeq[kind] !== seq || this.isConnected === false) return;
+      b.filters[kind] = res;
     } catch (_err) {
+      if (this._filterSeq[kind] !== seq || this.isConnected === false) return;
       b.filters[kind] = { genres: [], providers: [] };
     }
     this._render();
@@ -338,12 +405,12 @@ export class MediaHubPanel extends HTMLElement {
     b.asked = ask;
     try {
       const r = await this._hass.callWS(msg);
-      if (b.asked !== ask) return;
+      if (b.asked !== ask || this.isConnected === false) return;
       const found = r.results || [];
       b.items = more ? [...(b.items || []), ...found] : found;
       b.more = Boolean(r.more);
     } catch (_err) {
-      if (b.asked !== ask) return;
+      if (b.asked !== ask || this.isConnected === false) return;
       b.items = b.items || [];
       b.more = false;
     }
@@ -366,7 +433,7 @@ export class MediaHubPanel extends HTMLElement {
       try {
         for (let page = b.page + 1; !found.length && more && page <= b.page + MHP_SURPRISE_PAGES; page += 1) {
           const r = await this._hass.callWS(this._browseMsg(page));
-          if (b.asked !== asked) return;
+          if (b.asked !== asked || this.isConnected === false) return;
           found = ready(r?.results);
           more = Boolean(r?.more);
         }
@@ -374,7 +441,7 @@ export class MediaHubPanel extends HTMLElement {
         // Seerr did not answer: nothing more to pick from.
       } finally {
         this._surprising = false;
-        this._render();
+        if (this.isConnected !== false) this._render();
       }
     } else {
       const all = Object.values(this._rows || {}).flatMap(ready);
@@ -389,22 +456,27 @@ export class MediaHubPanel extends HTMLElement {
   }
 
   async _loadHome() {
-    if (!this._hass || !this._data?.seerr?.configured || this._homeLoading) return;
-    this._homeLoading = true;
+    if (!this._hass || !this._data?.seerr?.configured) return;
+    const seq = (this._homeSeq = (this._homeSeq || 0) + 1);
     try {
-      this._rows = await this._hass.callWS({ type: "media_hub/home", language: this._lang() });
+      const rows = await this._hass.callWS({ type: "media_hub/home", language: this._lang() });
+      if (this._homeSeq !== seq || this.isConnected === false) return;
+      this._rows = rows;
       this._homeAt = Date.now();
     } catch (_err) {
+      if (this._homeSeq !== seq || this.isConnected === false) return;
       this._rows = this._rows || {};
     }
-    this._homeLoading = false;
     this._render();
   }
 
   async _loadUsers() {
     try {
-      this._users = await this._hass.callWS({ type: "media_hub/users" });
+      const users = await this._hass.callWS({ type: "media_hub/users" });
+      if (this.isConnected === false) return;
+      this._users = users;
     } catch (err) {
+      if (this.isConnected === false) return;
       this._users = { ha: [], seerr: [], error: err?.message || String(err) };
     }
     this._render();
@@ -545,9 +617,11 @@ export class MediaHubPanel extends HTMLElement {
     if (push) this._pushDetail();
     try {
       d.data = await this._hass.callWS({ type: "media_hub/details", media_type: type, tmdb_id: Number(id), language: this._lang() });
+      if (d.data?.players?.length === 1 && !d.player) d.player = d.data.players[0].entity_id;
     } catch (err) {
       d.error = err?.message || String(err);
     }
+    if (this.isConnected === false) return;
     if (this._detail === d) this._render();
     this.shadowRoot.querySelector(".drawer .x")?.focus({ preventScroll: true });
     if (!d.data) return;
@@ -558,6 +632,7 @@ export class MediaHubPanel extends HTMLElement {
         ? this._hass.callWS({ type: "media_hub/collection", collection_id: Number(d.data.collection.id), language: lang }).catch(() => null)
         : Promise.resolve(null),
     ]);
+    if (this.isConnected === false) return;
     d.related = (rel?.results || []).filter((i) => !(i.type === type && Number(i.id) === Number(id)));
     d.collection = col?.parts?.length > 1 ? col : null;
     if (this._detail === d) this._render();
@@ -574,13 +649,17 @@ export class MediaHubPanel extends HTMLElement {
     } catch (err) {
       det.error = err?.message || String(err);
     }
-    if (this._detail === det) this._render();
+    if (this.isConnected === false) return;
+    if (this._detail === det) {
+      this._render();
+      this.shadowRoot.querySelector(".drawer .x")?.focus({ preventScroll: true });
+    }
   }
 
   async _sendReport() {
     const d = this._detail;
     const r = d?.report;
-    if (!r) return;
+    if (!r || r.sending || this._busy.has(`report:${d.id}`)) return;
     const t = this._t();
     if (!String(r.message || "").trim()) {
       r.error = t.report_empty;
@@ -592,10 +671,16 @@ export class MediaHubPanel extends HTMLElement {
       if (r.season) msg.season = Number(r.season);
       if (r.episode) msg.episode = Number(r.episode);
     }
-    const ok = await this._ws(msg, `report:${d.id}`, t.report_sent);
-    if (ok && this._detail === d) {
-      d.report = { sent: true };
-      this._render();
+    r.sending = true;
+    try {
+      const ok = await this._ws(msg, `report:${d.id}`, t.report_sent);
+      if (ok && this._detail === d) {
+        d.report = { sent: true };
+        this._render();
+      }
+    } finally {
+      r.sending = false;
+      if (this._detail === d && d.report === r && this.isConnected !== false) this._render();
     }
   }
 
@@ -616,7 +701,7 @@ export class MediaHubPanel extends HTMLElement {
       ed.details = ed.details || { seasons: [] };
       ed.options = ed.options || { servers: [] };
     }
-    if (this._edit === ed) this._render();
+    if (this.isConnected !== false && this._edit === ed) this._render();
   }
 
   async _requestOptions() {
@@ -629,7 +714,7 @@ export class MediaHubPanel extends HTMLElement {
     } catch (_err) {
       d.options = { servers: [] };
     }
-    if (this._detail === d) this._render();
+    if (this.isConnected !== false && this._detail === d) this._render();
   }
 
   async _sendRequest() {
@@ -649,6 +734,7 @@ export class MediaHubPanel extends HTMLElement {
   _search(query) {
     this._query = query;
     clearTimeout(this._searchTimer);
+    const seq = (this._searchSeq = (this._searchSeq || 0) + 1);
     if (!query.trim()) {
       this._results = null;
       this._render();
@@ -659,8 +745,10 @@ export class MediaHubPanel extends HTMLElement {
     this._searchTimer = setTimeout(async () => {
       try {
         const r = await this._hass.callWS({ type: "media_hub/search", query: query.trim(), language: this._lang() });
+        if (this._searchSeq !== seq || this.isConnected === false) return;
         if (this._query === query) this._results = { query, items: r.results || [], people: r.people || [] };
       } catch (err) {
+        if (this._searchSeq !== seq || this.isConnected === false) return;
         if (this._query === query) this._results = { query, items: [], error: err?.message || String(err) };
       }
       this._render();
@@ -695,6 +783,13 @@ export class MediaHubPanel extends HTMLElement {
     if (ev.target?.id === "q") this._search(ev.target.value);
     // The report's fields are kept as typed, without redrawing (the field keeps its focus).
     else if (ev.target?.dataset?.report && this._detail?.report) this._detail.report[ev.target.dataset.report] = ev.target.value;
+    else if (ev.target?.dataset?.opt === "upcoming_days") {
+      this._draft.upcoming_days = Math.max(1, Math.min(90, Number(ev.target.value) || 1));
+      this._syncSave();
+    } else if (ev.target?.dataset?.opt === "disk_alert_gb") {
+      this._draft.disk_alert_gb = Math.max(0, Number(ev.target.value) || 0);
+      this._syncSave();
+    }
   }
 
   _change(ev) {
@@ -798,7 +893,8 @@ export class MediaHubPanel extends HTMLElement {
       this._render();
     } else if (act === "scroll") {
       const row = this.shadowRoot.querySelector(`.strip[data-row="${el.dataset.row}"]`);
-      row?.scrollBy({ left: (el.dataset.dir === "next" ? 1 : -1) * row.clientWidth * 0.8, behavior: "smooth" });
+      const behavior = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
+      row?.scrollBy({ left: (el.dataset.dir === "next" ? 1 : -1) * row.clientWidth * 0.8, behavior });
     } else if (act === "advanced") this._requestOptions();
     else if (act === "request") this._sendRequest();
     else if (act === "filter") {
@@ -815,20 +911,19 @@ export class MediaHubPanel extends HTMLElement {
     } else if (act === "decline-no") {
       this._confirm = null;
       this._render();
-    } else if (act === "playpause") this._hass.callService("media_player", "media_play_pause", { entity_id: el.dataset.player })?.catch?.(() => {});
-    else if (act === "stop-media") this._hass.callService("media_player", "media_stop", { entity_id: el.dataset.player })?.catch?.(() => {});
-    else if (act === "next-track") this._hass.callService("media_player", "media_next_track", { entity_id: el.dataset.player })?.catch?.(() => {});
+    } else if (act === "playpause") this._hass.callService("media_player", "media_play_pause", { entity_id: el.dataset.player })?.catch?.((err) => this._toastShow(`${t.error}: ${err?.message || err}`));
+    else if (act === "stop-media") this._hass.callService("media_player", "media_stop", { entity_id: el.dataset.player })?.catch?.((err) => this._toastShow(`${t.error}: ${err?.message || err}`));
+    else if (act === "next-track") this._hass.callService("media_player", "media_next_track", { entity_id: el.dataset.player })?.catch?.((err) => this._toastShow(`${t.error}: ${err?.message || err}`));
     else if (act === "requests-for") {
       this._draft.requests_for = el.dataset.value;
       this._render();
     } else if (act === "save") {
-      const draft = this._draft;
-      this._draft = {};
-      this._ws({ type: "media_hub/save", ...draft }, "save", t.saved).then((ok) => {
-        if (ok) this._load();
-        else if (this._tab === "settings") {
-          // Not saved: the changes are kept in the form, to try again.
-          this._draft = { ...draft, ...this._draft };
+      const sent = { ...this._draft };
+      this._ws({ type: "media_hub/save", ...sent }, "save", t.saved).then((ok) => {
+        if (ok) {
+          for (const [k, v] of Object.entries(sent)) if (this._draft[k] === v) delete this._draft[k];
+          this._load();
+        } else if (this._tab === "settings") {
           this._render();
         }
       });
@@ -842,7 +937,7 @@ export class MediaHubPanel extends HTMLElement {
     const d = this._detail;
     const b = this._browse;
     if (act === "play-title" && d?.player && !this._busy.has("play-title")) {
-      this._ws({ type: "media_hub/play", media_type: d.type, tmdb_id: d.id, player: d.player, language: this._lang() }, "play-title");
+      this._ws({ type: "media_hub/play", media_type: d.type, tmdb_id: d.id, player: d.player, language: this._lang() }, "play-title", t.play_title);
     } else if (act === "person") this._openPerson(el.dataset.id, !!el.closest(".drawer"));
     else if (act === "cast-all" && d) {
       d.castAll = true;
@@ -1001,11 +1096,10 @@ export class MediaHubPanel extends HTMLElement {
         nav.classList.toggle("fade-end", more > 1 && nav.scrollLeft < more - 1);
       };
       nav.addEventListener("scroll", nav._mhEdges, { passive: true });
-      if (window.ResizeObserver) {
-        this._tabRO?.disconnect();
-        this._tabRO = new ResizeObserver(nav._mhEdges);
-        this._tabRO.observe(nav);
-      }
+    }
+    if (!this._tabRO && window.ResizeObserver) {
+      this._tabRO = new ResizeObserver(nav._mhEdges);
+      this._tabRO.observe(nav);
     }
     const on = nav.querySelector(".tab.on");
     if (on && this._centered !== this._tab) {
@@ -1134,6 +1228,13 @@ export class MediaHubPanel extends HTMLElement {
     clear.setAttribute("aria-label", t.search_clear);
     const opening = Boolean(this._detail) && !this._drawerOpen;
     this._drawerOpen = Boolean(this._detail);
+    const pageEl = this.shadowRoot.querySelector(".page");
+    if (pageEl) {
+      for (const child of pageEl.children) {
+        if (child.classList.contains("drawer-box") || child.classList.contains("toast")) continue;
+        if (child.hasAttribute("inert") !== this._drawerOpen) child.toggleAttribute("inert", this._drawerOpen);
+      }
+    }
     this._set(".drawer-box", !this._detail ? "" : "personId" in this._detail ? mhxPerson(this, this._detail, t, opening) : this._drawer(this._detail, t, opening));
     const toast = this.shadowRoot.querySelector(".toast");
     toast.textContent = this._toast || "";
@@ -1174,9 +1275,10 @@ export class MediaHubPanel extends HTMLElement {
   _poster(item, t) {
     const kind = item.type === "tv" ? t.series : t.film;
     const st = item.status && item.status !== "unknown" ? this._tag(item.status, t) : "";
+    const score = mhpRating(item.rating, this._lang());
     return `<button type="button" class="poster" data-act="open" data-type="${mhpEsc(item.type)}" data-id="${mhpEsc(item.id)}" title="${mhpEsc(item.title)}">
-      ${this._art(item, "w342", "art", Number.isFinite(item.rating) && item.rating > 0
-        ? `<span class="score" title="${mhpEsc(t.browse_rating)}">${mhpIcon("star")}${item.rating.toLocaleString(this._lang(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>` : "")}${st}
+      ${this._art(item, "w342", "art", score
+        ? `<span class="score" title="${mhpEsc(t.browse_rating)}">${mhpIcon("star")}${mhpEsc(score)}</span>` : "")}${st}
       <span class="pt">${mhpEsc(item.title)}</span><span class="py">${mhpEsc([item.year, kind].filter(Boolean).join(" · "))}</span>
     </button>`;
   }
@@ -1250,7 +1352,7 @@ export class MediaHubPanel extends HTMLElement {
     const chips = MHP_FILTERS.filter((f) => (f !== "mine" || mine != null) && (f !== "failed" || list.some((r) => r.status === "failed")))
       .map((f) => {
         const n = list.filter((r) => match(r, f)).length;
-        return `<button type="button" class="chip${this._filter === f ? " on" : ""}" data-act="filter" data-filter="${f}">${mhpEsc(t[`f_${f}`])}<span class="n">${n}</span></button>`;
+        return `<button type="button" class="chip${this._filter === f ? " on" : ""}" aria-pressed="${this._filter === f}" data-act="filter" data-filter="${f}">${mhpEsc(t[`f_${f}`])}<span class="n">${n}</span></button>`;
       })
       .join("");
     const shown = list.filter((r) => match(r, this._filter));
@@ -1259,7 +1361,8 @@ export class MediaHubPanel extends HTMLElement {
       .map((r) => {
         const busy = this._busy.has(`mod:${r.id}`);
         const done = this._done[`mod:${r.id}`];
-        const when = r.created ? mhpFmt(lang, { day: "numeric", month: "short" }).format(new Date(r.created)) : "";
+        const ts = r.created ? Date.parse(r.created) : NaN;
+        const when = Number.isFinite(ts) ? mhpFmt(lang, { day: "numeric", month: "short" }).format(ts) : "";
         const seasons = r.type === "tv" && r.seasons?.length ? r.seasons.map((n) => mhpFill(t.season_n, { n })).join(", ") : "";
         const sub = [r.year, r.type === "tv" ? t.series : t.film, seasons, r.is4k ? "4K" : ""].filter(Boolean).join(" · ");
         let end = this._tag(r.status, t);
@@ -1438,7 +1541,7 @@ export class MediaHubPanel extends HTMLElement {
   _settings(d, t) {
     const opts = { ...(d.options || {}), ...this._draft };
     const who = opts.requests_for || "everyone";
-    const radios = ["everyone", "admins"].map((v) => `<button type="button" class="chip${who === v ? " on" : ""}" data-act="requests-for" data-value="${v}">${mhpEsc(t[v === "everyone" ? "req_everyone" : "req_admins"])}</button>`).join("");
+    const radios = ["everyone", "admins"].map((v) => `<button type="button" class="chip${who === v ? " on" : ""}" aria-pressed="${who === v}" data-act="requests-for" data-value="${v}">${mhpEsc(t[v === "everyone" ? "req_everyone" : "req_admins"])}</button>`).join("");
     const u = this._users;
     const users = opts.users || {};
     const limits = opts.age_limits || {};
@@ -1477,10 +1580,11 @@ export class MediaHubPanel extends HTMLElement {
     const enter = opening ? " entering" : "";
     const x = det.data;
     const head = `${det.back ? `<button type="button" class="round x back-x" data-act="back" aria-label="${mhpEsc(t.back)}">${mhpIcon("left")}</button>` : ""}<button type="button" class="round x" data-act="close" aria-label="${mhpEsc(t.close)}">${mhpIcon("close")}</button>`;
-    if (!x) return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true">${head}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
+    if (!x) return `<div class="scrim${enter}"></div><aside class="drawer${enter}" role="dialog" aria-modal="true" aria-label="${mhpEsc(t.loading)}">${head}<div class="empty">${mhpEsc(det.error || t.loading)}</div></aside>`;
     const back = mhpImage(x.backdrop, "w780");
     const meta = [x.year, x.type === "tv" ? t.series : t.film, x.runtime ? mhpFill(t.runtime_min, { n: x.runtime }) : "", x.age != null ? mhpFill(t.age_n, { n: x.age }) : ""].filter(Boolean).join(" · ");
-    const rating = x.rating ? `<span class="rating">${mhpIcon("star")}${mhpEsc(x.rating)}</span>` : "";
+    const ratingText = mhpRating(x.rating, this._lang());
+    const rating = ratingText ? `<span class="rating">${mhpIcon("star")}${mhpEsc(ratingText)}</span>` : "";
     // A genre opens the titles of that genre on Home.
     const genres = (x.genres || [])
       .map((g) => (g.id
@@ -1533,8 +1637,8 @@ export class MediaHubPanel extends HTMLElement {
       ${genres ? `<div class="chips">${genres}</div>` : ""}
       <p class="overview">${mhpEsc(x.overview)}</p>
       ${mhxMediaLink(x, this._data?.services, t)}
-      ${x.trailer ? `<a class="btn link" href="${mhpEsc(x.trailer)}" target="_blank" rel="noopener noreferrer">${mhpIcon("open")}${mhpEsc(t.trailer)}</a>` : ""}
-      ${x.players?.length && !x.blocked && x.status === "available" ? `<div class="actions">
+      ${/^https?:\/\//i.test(x.trailer || "") ? `<a class="btn link" href="${mhpEsc(x.trailer)}" target="_blank" rel="noopener noreferrer">${mhpIcon("open")}${mhpEsc(t.trailer)}</a>` : ""}
+      ${x.players?.length && !x.blocked && ["available", "partial"].includes(x.status) ? `<div class="actions">
         <select class="sel" data-player-target="1" aria-label="${mhpEsc(t.play_on)}"><option value="">${mhpEsc(t.play_on)}</option>
         ${x.players.map((p) => `<option value="${mhpEsc(p.entity_id)}"${det.player === p.entity_id ? " selected" : ""}>${mhpEsc(p.name)}</option>`).join("")}</select>
         <button type="button" class="btn" data-act="play-title"${!det.player || this._busy.has("play-title") ? " disabled" : ""}>${mhpEsc(t.play_title)}</button></div>` : ""}

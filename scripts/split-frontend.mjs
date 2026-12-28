@@ -8,10 +8,11 @@
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { findDomain } from "./bundle.mjs";
 import { splitI18n } from "./i18n-split.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const [domain] = readdirSync(`${root}custom_components`);
+const domain = findDomain(root);
 const { version } = JSON.parse(readFileSync(`${root}custom_components/${domain}/manifest.json`, "utf8"));
 const check = process.argv.includes("--check");
 const source = `${root}custom_components/${domain}/frontend`;

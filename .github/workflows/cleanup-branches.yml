@@ -15,6 +15,10 @@ permissions:
   contents: write
   pull-requests: read
 
+concurrency:
+  group: cleanup-branches
+  cancel-in-progress: false
+
 jobs:
   cleanup:
     # A closed fork pull request gets a read-only token: nothing to delete there (the weekly run cleans up).
@@ -26,15 +30,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           owner="${REPO%%/*}"
           default=$(gh api "repos/$REPO" --jq .default_branch)
-          gh api "repos/$REPO/branches" --paginate --jq '.[] | "\(.name) \(.commit.sha)"' | while read -r branch sha; do
+          gh api "repos/$REPO/branches" --paginate --jq '.[] | "\(.name)\t\(.commit.sha)"' | while IFS=$'\t' read -r branch sha; do
             [ "$branch" = "$default" ] && continue
-            open=$(gh api --paginate "repos/$REPO/pulls?state=open&head=$owner:$branch" --jq '.[].number' | wc -l)
-            merged=$(gh api --paginate "repos/$REPO/pulls?state=closed&head=$owner:$branch" \
+            open=$(gh api --paginate -X GET "repos/$REPO/pulls" -f state=open -f head="$owner:$branch" --jq '.[].number' | wc -l)
+            merged=$(gh api --paginate -X GET "repos/$REPO/pulls" -f state=closed -f head="$owner:$branch" \
               --jq ".[] | select(.merged_at and .head.sha == \"$sha\") | .number" | wc -l)
             if [ "$open" = "0" ] && [ "$merged" != "0" ]; then
-              gh api -X DELETE "repos/$REPO/git/refs/heads/$branch" >/dev/null && echo "Deleted $branch" || echo "::warning::Could not delete $branch"
+              encoded=$(printf '%s' "$branch" | jq -Rr 'split("/") | map(@uri) | join("/")')
+              gh api -X DELETE "repos/$REPO/git/refs/heads/$encoded" >/dev/null && echo "Deleted $branch" || echo "::warning::Could not delete $branch"
             else
               echo "Kept $branch (open PRs: $open, merged at its current tip: $merged)"
             fi

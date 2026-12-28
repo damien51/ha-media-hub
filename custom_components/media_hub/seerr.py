@@ -36,8 +36,11 @@ from .const import (
 )
 
 DETAILS_CONCURRENCY = 8
+SEARCH_TTL = 900
 REDIRECTS = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 5
+_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+_MAX_ERROR_BYTES = 64 * 1024
 TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 
@@ -51,11 +54,19 @@ class SeerrAuthError(SeerrError):
 
 def normalize_url(url: str) -> str:
     """The base URL as typed, without a trailing slash nor the /api/v1 suffix."""
-    url = str(url or "").strip().rstrip("/")
-    url = url.removesuffix("/api/v1")
-    if url and "://" not in url:
-        url = f"http://{url}"
-    return url
+    raw = str(url or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    path = parts.path.rstrip("/").removesuffix("/api/v1").rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}{path}"
 
 
 def lang_of(language: str | None) -> str:
@@ -66,11 +77,31 @@ def lang_of(language: str | None) -> str:
     return raw if len(raw) <= 5 else raw[:2]
 
 
+async def read_bounded(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+    """Read a response body up to ``limit`` bytes, raising ValueError if exceeded."""
+    content_length = getattr(resp, "content_length", None)
+    if isinstance(content_length, int) and content_length > limit:
+        raise ValueError("Response too large")
+    stream = getattr(resp, "content", None)
+    if stream is not None and hasattr(stream, "read"):
+        # One read() gives what has arrived so far, not the whole body: read on until its end.
+        body = bytearray()
+        while len(body) <= limit and (chunk := await stream.read(limit + 1 - len(body))):
+            body.extend(chunk)
+        data = bytes(body)
+    else:
+        data = await resp.read()
+    if len(data) > limit:
+        raise ValueError("Response too large")
+    return data
+
+
 async def _reason(resp: aiohttp.ClientResponse) -> str:
     """Why Seerr refused, in its own words ("Movie Quota exceeded. (HTTP 403)"), else the HTTP status alone."""
     code = f"HTTP {resp.status}"
     try:
-        body = json_loads(await resp.text())
+        raw = await read_bounded(resp, _MAX_ERROR_BYTES)
+        body = json_loads(raw.decode("utf-8", errors="replace"))
     except (aiohttp.ClientError, TimeoutError, ValueError):
         return code
     text = (body.get("message") or body.get("error")) if isinstance(body, dict) else None
@@ -85,10 +116,12 @@ def _year(item: dict[str, Any]) -> int | None:
 def title_of(item: dict[str, Any]) -> dict[str, Any]:
     """A search or discover result, as the panel shows it (people are left out by the caller)."""
     info = item.get("mediaInfo") or {}
-    return {
+    title = item.get("title") or item.get("name") or ""
+    orig = str(item.get("originalTitle") or item.get("originalName") or "").strip()
+    out = {
         "id": item.get("id"),
         "type": item.get("mediaType") or ("tv" if "firstAirDate" in item or "name" in item else "movie"),
-        "title": item.get("title") or item.get("name") or "",
+        "title": title,
         "year": _year(item),
         "poster": item.get("posterPath"),
         "backdrop": item.get("backdropPath"),
@@ -96,26 +129,54 @@ def title_of(item: dict[str, Any]) -> dict[str, Any]:
         "rating": round(float(item["voteAverage"]), 1) if item.get("voteAverage") else None,
         "status": "available" if info.get("status4k") == 5 else MEDIA_STATUS.get(info.get("status"), "unknown"),
     }
-
-
-def certifications_of(data: dict[str, Any]) -> dict[str, str]:
-    """A title's age ratings by country: a film's release certifications, a series' content ratings."""
-    out: dict[str, str] = {}
-    for country in (data.get("releases") or {}).get("results") or []:
-        certs = [d.get("certification") for d in country.get("release_dates") or [] if d.get("certification")]
-        if certs and country.get("iso_3166_1"):
-            out[country["iso_3166_1"]] = certs[0]
-    for rating in (data.get("contentRatings") or {}).get("results") or []:
-        if rating.get("rating") and rating.get("iso_3166_1"):
-            out[rating["iso_3166_1"]] = rating["rating"]
+    if orig and orig != title:
+        out["original_title"] = orig
     return out
 
 
+def certifications_of(data: dict[str, Any]) -> dict[str, str]:
+    """A title's age ratings by country: keep the most restrictive parsed certification per country."""
+    from .parental import age_of  # noqa: PLC0415
+
+    out: dict[str, str] = {}
+
+    def _keep(country: str, cert: str) -> None:
+        code = str(country).strip().upper()
+        if not code or not cert:
+            return
+        if code not in out:
+            out[code] = cert
+            return
+        cur_age = age_of(out[code], code)
+        new_age = age_of(cert, code)
+        if new_age is not None and (cur_age is None or new_age > cur_age):
+            out[code] = cert
+
+    for country in (data.get("releases") or {}).get("results") or []:
+        code = country.get("iso_3166_1")
+        if not code:
+            continue
+        for entry in country.get("release_dates") or []:
+            if cert := entry.get("certification"):
+                _keep(code, cert)
+    for rating in (data.get("contentRatings") or {}).get("results") or []:
+        if rating.get("rating") and rating.get("iso_3166_1"):
+            _keep(rating["iso_3166_1"], rating["rating"])
+    return out
+
+
+def _edition_ready(info: dict[str, Any], suffix: str) -> bool:
+    status = info.get("status" + suffix)
+    if suffix and status is None:
+        status = info.get("status")
+    return status in (4, 5)
+
+
 def _play_ids(info: dict[str, Any]) -> dict[str, str]:
-    """Server item identifiers for available editions, preferring the standard edition."""
+    """Server item identifiers for available or partially available editions, preferring the standard edition."""
     ids = {}
     for suffix in ("", "4k"):
-        if info.get("status" + suffix) != 5:
+        if not _edition_ready(info, suffix):
             continue
         for platform, field in (("plex", "ratingKey"), ("jellyfin", "jellyfinMediaId")):
             value = str(info.get(field + suffix) or "").strip()
@@ -125,12 +186,12 @@ def _play_ids(info: dict[str, Any]) -> dict[str, str]:
 
 
 def _media_url(info: dict[str, Any]) -> str | None:
-    """Only direct web links for available editions, preferring the standard one."""
+    """Only direct web links for available or partially available editions, preferring the standard one."""
     for suffix in ("", "4k"):
         url = info.get("mediaUrl" + suffix)
         if not isinstance(url, str) or not url or any(c.isspace() for c in url):
             continue
-        if info.get("status" + suffix, info.get("status")) != 5:
+        if not _edition_ready(info, suffix):
             continue
         try:
             parts = urlsplit(url)
@@ -247,7 +308,10 @@ def _redirect(method: str, url: URL, resp: aiohttp.ClientResponse) -> URL:
     except ValueError as err:
         raise SeerrError("Seerr's address redirects to an invalid address") from err
     same = target.origin() == url.origin() if target.host else False
-    if not same and not (target.host == url.host and target.scheme == "https"):
+    https_upgrade = (
+        url.scheme == "http" and target.scheme == "https" and target.host == url.host and target.port in (443, url.port)
+    )
+    if not same and not https_upgrade:
         raise SeerrError("Seerr's address redirects to another server: set its final address in the options")
     if method != "GET" and resp.status not in (307, 308):
         raise SeerrError("Seerr's address redirects: set its final address in the options")
@@ -300,15 +364,20 @@ class SeerrClient:
                         url, params = _redirect(method, url, resp), None  # the target carries its own query
                         continue
                     if resp.status >= 400:
-                        refused = resp.status in (401, 403)
-                        raise (SeerrAuthError if refused else SeerrError)(await _reason(resp))
+                        reason = await _reason(resp)
+                        if resp.status in (401, 403):
+                            raise SeerrAuthError(reason)
+                        raise SeerrError(reason)
                     if resp.status == 204:
                         return None
-                    return await resp.json(content_type=None)
+                    raw = await read_bounded(resp, _MAX_RESPONSE_BYTES)
+                    return json_loads(raw.decode("utf-8"))
             raise SeerrError("Seerr's address redirects too many times")
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SeerrError(str(err) or type(err).__name__) from err
-        except ValueError as err:  # not JSON: a proxy's sign-in page, another server at this address
+        except ValueError as err:  # not JSON or oversized: a proxy's sign-in page, another server at this address
+            if str(err) == "Response too large":
+                raise SeerrError("Seerr's response was too large") from err
             raise SeerrError("The answer is not Seerr's (not JSON)") from err
 
     async def _cached(self, key: str, ttl: float, fetch: Any) -> Any:
@@ -319,28 +388,33 @@ class SeerrClient:
             return hit[1]
         if (pending := self._inflight.get(key)) is not None:
             return await asyncio.shield(pending)
-        task = asyncio.ensure_future(fetch())
-        self._inflight[key] = task
-        try:
-            value = await asyncio.shield(task)
-        finally:
-            current = self._inflight.get(key) is task
+
+        async def _run() -> Any:
+            me = asyncio.current_task()
+            try:
+                value = await fetch()
+            finally:
+                current = self._inflight.get(key) is me
+                if current:
+                    self._inflight.pop(key, None)
             if current:
-                self._inflight.pop(key, None)
-        if not current:
-            return value  # forgotten while it was read: possibly outdated, not kept
-        self._cache[key] = (time.monotonic(), value)
-        self._cache.move_to_end(key)
-        while len(self._cache) > DETAILS_CACHE_SIZE:
-            self._cache.popitem(last=False)
-        return value
+                self._cache[key] = (time.monotonic(), value)
+                self._cache.move_to_end(key)
+                while len(self._cache) > DETAILS_CACHE_SIZE:
+                    self._cache.popitem(last=False)
+            return value
+
+        task = asyncio.create_task(_run())
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        self._inflight[key] = task
+        return await asyncio.shield(task)
 
     def forget(self, media_type: str, tmdb_id: int) -> None:
-        """A title requested: its details (availability) are read again next time."""
-        for key in [k for k in self._cache if k.startswith(f"details:{media_type}:{tmdb_id}:")]:
-            self._cache.pop(key, None)
-        for key in [k for k in self._inflight if k.startswith(f"details:{media_type}:{tmdb_id}:")]:
-            self._inflight.pop(key, None)
+        """A title requested: its details, and the lists that show its availability, are read again next time."""
+        stale = (f"details:{media_type}:{tmdb_id}:", "search:", "recent:")
+        for kept in (self._cache, self._inflight):
+            for key in [k for k in kept if k.startswith(stale)]:
+                kept.pop(key, None)
 
     async def status(self) -> dict[str, Any]:
         return await self._call("GET", "/status")
@@ -355,18 +429,23 @@ class SeerrClient:
         self, query: str, language: str | None = None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """The titles and the people a search finds."""
-        # Seerr refuses (HTTP 400) a query with a reserved character left as it is: a space is %20, never "+", and
-        # ":" or "'" stay encoded, which yarl would undo by itself.
-        encoded = f"query={quote(query, safe='')}&page=1&language={quote(lang_of(language), safe='')}"
-        data = await self._call("GET", "/search", query=encoded)
-        found = (data or {}).get("results", [])
-        titles = [title_of(r) for r in found if r.get("mediaType") in ("movie", "tv")]
-        people = [
-            person_of(r)
-            for r in found
-            if r.get("mediaType") == "person" and r.get("id") and r.get("name") and not r.get("adult")
-        ]
-        return titles[:SEARCH_MAX], people[:PEOPLE_MAX]
+        lang = lang_of(language)
+
+        async def fetch() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            # Seerr refuses (HTTP 400) a query with a reserved character left as it is: a space is %20, never "+", and
+            # ":" or "'" stay encoded, which yarl would undo by itself.
+            encoded = f"query={quote(query, safe='')}&page=1&language={quote(lang, safe='')}"
+            data = await self._call("GET", "/search", query=encoded)
+            found = (data or {}).get("results", [])
+            titles = [title_of(r) for r in found if r.get("mediaType") in ("movie", "tv")]
+            people = [
+                person_of(r)
+                for r in found
+                if r.get("mediaType") == "person" and r.get("id") and r.get("name") and not r.get("adult")
+            ]
+            return titles[:SEARCH_MAX], people[:PEOPLE_MAX]
+
+        return await self._cached(f"search:{lang}:{query.strip().lower()}", SEARCH_TTL, fetch)
 
     async def discover(self, kind: str, language: str | None = None) -> list[dict[str, Any]]:
         path = DISCOVER[kind]
@@ -395,20 +474,25 @@ class SeerrClient:
 
     async def recently_added(self, language: str | None = None, take: int = 20) -> list[dict[str, Any]]:
         """The titles last made available, newest first, with their details."""
-        data = await self._call(
-            "GET", "/media", params={"filter": "allavailable", "take": take, "skip": 0, "sort": "mediaAdded"}
-        )
-        media = [
-            m for m in (data or {}).get("results", []) if m.get("tmdbId") and m.get("mediaType") in ("movie", "tv")
-        ]
-        found = await asyncio.gather(
-            *(self.details(m["mediaType"], m["tmdbId"], language) for m in media), return_exceptions=True
-        )
-        return [
-            {**d, "play_ids": {}, "media_url": None, "status": "available", "added": m.get("mediaAddedAt")}
-            for m, d in zip(media, found, strict=True)
-            if isinstance(d, dict)
-        ]
+        lang = lang_of(language)
+
+        async def fetch() -> list[dict[str, Any]]:
+            data = await self._call(
+                "GET", "/media", params={"filter": "allavailable", "take": take, "skip": 0, "sort": "mediaAdded"}
+            )
+            media = [
+                m for m in (data or {}).get("results", []) if m.get("tmdbId") and m.get("mediaType") in ("movie", "tv")
+            ]
+            found = await asyncio.gather(
+                *(self.details(m["mediaType"], m["tmdbId"], lang) for m in media), return_exceptions=True
+            )
+            return [
+                {**d, "play_ids": {}, "media_url": None, "status": "available", "added": m.get("mediaAddedAt")}
+                for m, d in zip(media, found, strict=True)
+                if isinstance(d, dict)
+            ]
+
+        return await self._cached(f"recent:{lang}:{int(take)}", DISCOVER_TTL, fetch)
 
     async def requests(self, language: str | None = None) -> list[dict[str, Any]]:
         """The last requests, with their title (from the details), who asked and their status."""
@@ -421,10 +505,10 @@ class SeerrClient:
             media = req.get("media") or {}
             media_type = media.get("mediaType") or req.get("type") or "movie"
             info: dict[str, Any] = {}
-            if media.get("tmdbId"):
+            if media.get("tmdbId") and media_type in ("movie", "tv"):
                 try:
                     info = await self.details(media_type, media["tmdbId"], language)
-                except SeerrError:
+                except (SeerrError, ValueError, TypeError):
                     info = {}
             is4k = bool(req.get("is4k"))
             status = REQUEST_STATUS.get(req.get("status"), "pending")
@@ -584,6 +668,7 @@ class SeerrClient:
                 "biography": (info or {}).get("biography") or "",
                 "known_for": (info or {}).get("knownForDepartment") or "",
                 "birthday": (info or {}).get("birthday"),
+                "adult": bool((info or {}).get("adult")),
                 "titles": titles[:40],
             }
 
@@ -629,7 +714,9 @@ class SeerrClient:
 
     def forget_quota(self, user_id: int | None) -> None:
         if user_id is not None:
-            self._cache.pop(f"quota:{int(user_id)}", None)
+            key = f"quota:{int(user_id)}"
+            self._cache.pop(key, None)
+            self._inflight.pop(key, None)
 
     async def issues(self, language: str | None = None) -> list[dict[str, Any]]:
         data = await self._call(

@@ -4,9 +4,7 @@
   "after_dependencies": [
     "frontend",
     "http",
-    "lovelace",
-    "media_player",
-    "websocket_api"
+    "media_player"
   ],
   "categories": [
     "media_entertainment.tv_streaming"
@@ -17,7 +15,8 @@
   "config_flow": true,
   "dependencies": [
     "calendar",
-    "webhook"
+    "webhook",
+    "websocket_api"
   ],
   "documentation": "https://github.com/juju35/ha-media-hub",
   "integration_type": "service",
@@ -25,5 +24,5 @@
   "issue_tracker": "https://github.com/juju35/ha-media-hub/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.15.2"
+  "version": "1.15.3"
 }

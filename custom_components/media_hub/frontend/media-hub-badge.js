@@ -13,16 +13,18 @@ var MH_BADGE_COLORS = {
 // Dark text reads on the amber badge, white on the others.
 var MH_BADGE_TEXT = { warn: 'rgba(0,0,0,.87)' };
 
-function mhBadgeSaved() {
+function mhBadgeSaved(userId) {
+  if (!userId) return { count: 0, tone: 'accent' };
   try {
-    var n = parseInt(localStorage.getItem(MH_COUNT_KEY), 10);
-    var tone = localStorage.getItem(MH_TONE_KEY);
-    return { count: Number.isFinite(n) && n > 0 ? n : 0, tone: tone in MH_BADGE_COLORS ? tone : 'warn' };
+    var n = parseInt(localStorage.getItem(`${MH_COUNT_KEY}:${userId}`), 10);
+    var tone = localStorage.getItem(`${MH_TONE_KEY}:${userId}`);
+    return { count: Number.isFinite(n) && n > 0 ? n : 0, tone: tone && Object.hasOwn(MH_BADGE_COLORS, tone) ? tone : 'accent' };
   } catch (_err) {
-    return { count: 0, tone: 'warn' };
+    return { count: 0, tone: 'accent' };
   }
 }
-window.__mediaHubBadge ??= mhBadgeSaved();
+window.__mediaHubBadge ??= { count: 0, tone: 'accent' };
+window.__mediaHubBadgeUser ??= null;
 
 // The Media Hub item in Home Assistant's sidebar, or null until the sidebar is drawn. The recent sidebar gives
 // each item the id `sidebar-panel-<path>` and sets its href as a property (not an attribute), so the id is the
@@ -125,16 +127,18 @@ function mhBadgeObserve(tries = 40) {
 }
 
 // The count and the most serious severity: the badge drawn again when they change, kept for the next page
-function mhSetBadge(count, tone) {
+function mhSetBadge(count, tone, userId) {
   count = Math.max(0, parseInt(count, 10) || 0);
-  if (!(tone in MH_BADGE_COLORS)) tone = 'warn';
+  if (!tone || !Object.hasOwn(MH_BADGE_COLORS, tone)) tone = 'accent';
   if (window.__mediaHubBadge.count === count && window.__mediaHubBadge.tone === tone) return;
   window.__mediaHubBadge = { count: count, tone: tone };
-  try {
-    localStorage.setItem(MH_COUNT_KEY, String(count));
-    localStorage.setItem(MH_TONE_KEY, tone);
-  } catch (_err) {
-    // drawn anyway, not kept
+  if (userId) {
+    try {
+      localStorage.setItem(`${MH_COUNT_KEY}:${userId}`, String(count));
+      localStorage.setItem(`${MH_TONE_KEY}:${userId}`, tone);
+    } catch (_err) {
+      // drawn anyway, not kept
+    }
   }
   mhBadgeRedraw();
 }
@@ -144,7 +148,7 @@ function mhActiveState(hass) {
   var states = hass?.states;
   if (!states) return null;
   for (var id in states) {
-    if (id.startsWith('sensor.') && states[id]?.attributes?.media_hub) return states[id];
+    if (Object.hasOwn(states, id) && id.startsWith('sensor.') && states[id]?.attributes?.media_hub) return states[id];
   }
   return null;
 }
@@ -153,14 +157,25 @@ function mhActiveState(hass) {
 function mhFollow() {
   var hass = document.querySelector('home-assistant')?.hass;
   if (!hass?.user || document.hidden) return;
-  if (!hass.user.is_admin) {
+  mhBadgeObserve(1);
+  if (hass.user.is_admin !== true) {
+    window.__mediaHubBadgeUser = hass.user.id || null;
     mhSetBadge(0, 'accent');
     return;
   }
+  var userId = hass.user.id || 'admin';
+  if (window.__mediaHubBadgeUser !== userId) {
+    window.__mediaHubBadgeUser = userId;
+    window.__mediaHubBadge = mhBadgeSaved(userId);
+    mhBadgeRedraw();
+  }
   var st = mhActiveState(hass);
-  if (!st) return;
+  if (!st) {
+    mhSetBadge(0, 'accent', userId);
+    return;
+  }
   var count = parseInt(st.state, 10);
-  mhSetBadge(Number.isFinite(count) ? count : 0, 'accent');
+  mhSetBadge(Number.isFinite(count) ? count : 0, 'accent', userId);
 }
 
 if (!window.__mediaHubBadge_init) {

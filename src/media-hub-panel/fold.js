@@ -235,7 +235,17 @@ export function mediaHubPanelFold(host, o) {
     if (!step || !p) return;
     ev.preventDefault();
     const all = [...el(".pf-pills").children];
+    if (!all.length) return;
     all[(Number(p.dataset.i) + step + all.length) % all.length]?.focus();
+  });
+  el(".pf-subs").addEventListener("keydown", (ev) => {
+    const step = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+    const s = ev.target.closest?.(".pf-sub");
+    if (!step || !s) return;
+    ev.preventDefault();
+    const all = [...el(".pf-subs").children];
+    if (!all.length) return;
+    all[(Number(s.dataset.s) + step + all.length) % all.length]?.focus();
   });
 
   // The list of buttons opened (narrow, `actsMenu`) closes at a click elsewhere
