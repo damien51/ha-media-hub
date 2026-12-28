@@ -309,10 +309,7 @@ def _redirect(method: str, url: URL, resp: aiohttp.ClientResponse) -> URL:
         raise SeerrError("Seerr's address redirects to an invalid address") from err
     same = target.origin() == url.origin() if target.host else False
     https_upgrade = (
-        url.scheme == "http"
-        and target.scheme == "https"
-        and target.host == url.host
-        and target.port in (443, url.port)
+        url.scheme == "http" and target.scheme == "https" and target.host == url.host and target.port in (443, url.port)
     )
     if not same and not https_upgrade:
         raise SeerrError("Seerr's address redirects to another server: set its final address in the options")

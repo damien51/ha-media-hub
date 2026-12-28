@@ -28,7 +28,9 @@ def generator_text() -> str:
         base = ROOT / name
         if base.is_dir():
             parts.extend(
-                p.read_text(encoding="utf-8", errors="ignore") for p in base.rglob("*") if p.is_file() and p.suffix in TEXT
+                p.read_text(encoding="utf-8", errors="ignore")
+                for p in base.rglob("*")
+                if p.is_file() and p.suffix in TEXT
             )
     return "\n".join(parts)
 

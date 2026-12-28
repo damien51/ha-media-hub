@@ -4,7 +4,7 @@
 // the code stay as written. A translation table (one file per language in an i18n/ folder, gathered by a table file)
 // is rebuilt into a single object literal, the table scripts/i18n-split.mjs splits per language.
 // No dependency; the result is parsed as a classic script (no import/export may be left).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
@@ -72,6 +72,14 @@ export const bundle = (entry = "src/index.js") => {
   const left = ast.body.find((n) => /^(Import|Export)/.test(n.type));
   if (left) throw new Error(`${entry}: ${left.type} left in the bundle at ${code.slice(0, left.start).split("\n").length}`);
   return code;
+};
+
+export const findDomain = (base = root) => {
+  const domain = readdirSync(`${base}custom_components`, { withFileTypes: true }).find(
+    (d) => d.isDirectory() && !d.name.startsWith(".") && existsSync(`${base}custom_components/${d.name}/manifest.json`),
+  )?.name;
+  if (!domain) throw new Error("No integration directory with manifest.json found under custom_components/");
+  return domain;
 };
 
 // The source of src/<name>.js, or of src/<name>/ once split into modules (entry src/<name>/index.js).

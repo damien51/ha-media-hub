@@ -105,10 +105,9 @@ class MediaHubOptionsFlow(OptionsFlow):
             if not errors:
                 cleaned = _clean(merged_input)
                 # Drop rotated/cleared credentials from entry.data so old keys do not linger on disk.
-                if (
-                    cleaned[CONF_SEERR_URL] != self.config_entry.data.get(CONF_SEERR_URL, "")
-                    or cleaned[CONF_SEERR_KEY] != self.config_entry.data.get(CONF_SEERR_KEY, "")
-                ):
+                if cleaned[CONF_SEERR_URL] != self.config_entry.data.get(CONF_SEERR_URL, "") or cleaned[
+                    CONF_SEERR_KEY
+                ] != self.config_entry.data.get(CONF_SEERR_KEY, ""):
                     new_data = dict(self.config_entry.data)
                     new_data[CONF_SEERR_URL] = cleaned[CONF_SEERR_URL]
                     new_data[CONF_SEERR_KEY] = cleaned[CONF_SEERR_KEY]

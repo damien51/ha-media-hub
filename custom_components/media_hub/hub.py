@@ -368,12 +368,7 @@ class MediaHub:
             if name == "requests":
                 data["requests"], data["request_counts"] = value
             elif name == "status":
-                if (
-                    isinstance(value, dict)
-                    and client is self.client
-                    and not self._unloaded
-                    and value.get("version")
-                ):
+                if isinstance(value, dict) and client is self.client and not self._unloaded and value.get("version"):
                     self.seerr["version"] = value.get("version")
             else:
                 data[name] = value
@@ -458,9 +453,7 @@ class MediaHub:
                 ir.async_delete_issue(self.hass, DOMAIN, REPAIR_SEERR_AUTH)
             return [], {}
         try:
-            items, counts = await asyncio.gather(
-                client.requests(self.hass.config.language), client.request_count()
-            )
+            items, counts = await asyncio.gather(client.requests(self.hass.config.language), client.request_count())
             if client is not self.client or self._unloaded:
                 return self.data.get("requests", []), self.data.get("request_counts", {})
             self.seerr.update({"ok": True, "error": None})

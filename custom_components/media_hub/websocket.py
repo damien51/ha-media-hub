@@ -195,9 +195,7 @@ async def ws_home(hass, connection, msg, hub) -> None:
 @websocket_api.async_response
 @_with_hub
 async def ws_search(hass, connection, msg, hub) -> None:
-    connection.send_result(
-        msg["id"], await hub.search(msg["query"], msg.get("language"), _limit(hub, connection))
-    )
+    connection.send_result(msg["id"], await hub.search(msg["query"], msg.get("language"), _limit(hub, connection)))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/details", **_TITLE})
@@ -262,16 +260,21 @@ async def ws_play(hass, connection, msg, hub) -> None:
     connection.send_result(msg["id"], {"ok": True})
 
 
+_TARGET_FIELDS = {
+    vol.Optional("seasons"): [vol.All(_int_not_bool, vol.Range(min=1))],
+    vol.Optional("server_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
+    vol.Optional("profile_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
+    vol.Optional("root_folder"): str,
+}
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/request",
         vol.Required("media_type"): vol.In(MEDIA_TYPES),
         vol.Required("tmdb_id"): vol.All(_int_not_bool, vol.Range(min=1)),
-        vol.Optional("seasons"): [vol.All(_int_not_bool, vol.Range(min=1))],
         vol.Optional("is_4k", default=False): bool,
-        vol.Optional("server_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
-        vol.Optional("profile_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
-        vol.Optional("root_folder"): str,
+        **_TARGET_FIELDS,
     }
 )
 @websocket_api.async_response
@@ -479,10 +482,7 @@ async def ws_me(hass, connection, msg, hub) -> None:
         vol.Required("request_id"): vol.All(_int_not_bool, vol.Range(min=1)),
         vol.Required("action"): vol.In(("retry", "delete", "update")),
         vol.Optional("media_type"): vol.In(MEDIA_TYPES),
-        vol.Optional("seasons"): [vol.All(_int_not_bool, vol.Range(min=1))],
-        vol.Optional("server_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
-        vol.Optional("profile_id"): vol.All(_int_not_bool, vol.Range(min=0, max=9999)),
-        vol.Optional("root_folder"): str,
+        **_TARGET_FIELDS,
     }
 )
 @websocket_api.async_response

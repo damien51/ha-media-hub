@@ -649,8 +649,10 @@ def disks(hass: HomeAssistant) -> list[dict[str, Any]]:
             tk = entry.translation_key or ""
             is_temp = "temp" in key
             slot = (entry.config_entry_id, is_temp)
-            if tk in ("total_disk_space", "total_temporary_disk_space") or "diskspacetotal" in key or (
-                not tk and "total" in key and re.search(r"disk_?space", key)
+            if (
+                tk in ("total_disk_space", "total_temporary_disk_space")
+                or "diskspacetotal" in key
+                or (not tk and "total" in key and re.search(r"disk_?space", key))
             ):
                 if (val := _num(state)) is not None:
                     sab_total[slot] = val
