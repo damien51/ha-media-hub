@@ -102,12 +102,13 @@ link to each.
 - The release adds a `.gz` next to each JavaScript file: Home Assistant serves it in the file's place. Replacing a file of an
   installed release by hand means removing its `.gz` too.
 - The release minifies the frontend with `scripts/minify.mjs` (esbuild) before the zip; sources, tests and screenshots keep the readable files.
+- **Only English is in the panel once released**, each other language is its own file (`scripts/split-frontend.mjs`). The panel is defined at once, never after its language file (Home Assistant would lose its values), and draws itself again in `languageLoaded()`: a text kept from an earlier drawing must be made again there.
 
 ## Translations
 - English is the source. Keep every language in sync when a user-facing string changes.
 - Languages to keep in sync: en, fr, de, es, it, nl, pt, pl, sr, sr-Latn, ro, da, sv, bg, ru, uk, hu, sk, cs, sl, lv, el (no Irish or Maltese).
 - Integration strings: `custom_components/media_hub/translations/*.json` (all languages).
-- The panel keeps every language in its file (a panel is drawn at once, without waiting for a language file);
+- The sources keep every language, which the release splits (see Source layout);
   `test/charter.test.mjs` checks that every language has the English keys and placeholders.
 
 ## Screenshots — do not edit or commit them by hand
