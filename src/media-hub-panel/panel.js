@@ -21,6 +21,7 @@ import {
 import { mhpCalendar, mhpCalendarClick, mhpDate, mhpDayDiff, mhpFmt, mhpPatchCalendar } from "./calendar.js";
 import { MHP_AGES, mhxBrowseBar, mhxBrowseResults, mhxCast, mhxMakers, mhxPeople, mhxMediaLink, mhxVisible, mhxEditor, mhxIssues, mhxPerson, mhxQuota, mhxReport, mhxTrending } from "./extras.js";
 import { mediaHubPanelFold } from "./fold.js";
+import { mhaActivities, mhaChanged, mhaRemotes, mhaStart } from "./harmony.js";
 import { mhlName, mhlSame, mhlTarget, mhlUrl } from "./links.js";
 import { MEDIA_HUB_PHONE_CSS, mediaHubPhoneWatch } from "./phone.js";
 import { MH_PANEL_I18N } from "./i18n/mh-panel-i18n.js";
@@ -190,6 +191,9 @@ export class MediaHubPanel extends HTMLElement {
     const stamp = id ? hass.states[id].attributes.stamp : "";
     const dark = !!hass.themes?.darkMode;
     const lang = this._lang();
+    const remotes = mhaRemotes(hass);
+    const activity = mhaChanged(this._remotes, remotes);
+    this._remotes = remotes;
     if (first || stamp !== this._stamp) {
       this._stamp = stamp;
       this._darkLook = dark;
@@ -206,7 +210,7 @@ export class MediaHubPanel extends HTMLElement {
     } else if (dark !== this._darkLook) {
       this._darkLook = dark;
       this._render();
-    }
+    } else if (activity && this._tab === "home") this._render();
   }
 
   /** Drawn in English until its language file is in (scripts/i18n-split.mjs), then again in that language. */
@@ -1022,7 +1026,8 @@ export class MediaHubPanel extends HTMLElement {
       const id = el.dataset.entity;
       const done = el.dataset.kind === "pause" ? t.paused_ok : el.dataset.kind === "resume" ? t.resumed_ok : "";
       this._ws({ type: "media_hub/downloader_control", entity_id: id }, `dl:${id}`, done).then((r) => r && this._load());
-    } else if (act === "phone-set") {
+    } else if (act === "activity") mhaStart(this, el.dataset.entity, el.dataset.value);
+    else if (act === "phone-set") {
       this._draft.phone_header = el.dataset.value;
       this._render();
     } else if (act === "notify-set") {
@@ -1327,7 +1332,8 @@ export class MediaHubPanel extends HTMLElement {
   _home(d, t) {
     const sessions = d.streams?.sessions || [];
     const playing = sessions.length ? `<section class="row-block"><div class="row-head"><h2>${mhpEsc(t.row_playing)}</h2></div><div class="sessions">${sessions.map((s) => this._session(s, t)).join("")}</div></section>` : "";
-    if (!d.seerr?.configured) return `${this._seerrNote(d, t)}${playing}`;
+    const activities = mhaActivities(this, t);
+    if (!d.seerr?.configured) return `${this._seerrNote(d, t)}${activities}${playing}`;
     let content;
     const r = this._results;
     if (r) {
@@ -1342,7 +1348,7 @@ export class MediaHubPanel extends HTMLElement {
     } else {
       const rows = this._rows;
       const strips = rows && MHP_ROWS.map((k) => this._strip(k, t[`row_${k}`], mhxVisible(rows[k] || [], this._browse), t)).join("");
-      content = !rows ? `<div class="empty">${mhpEsc(t.loading)}</div>` : `${playing}${mhxBrowseBar(this, t)}${strips || `<div class="empty">${mhpEsc(t.nothing_here)}</div>`}`;
+      content = !rows ? `${activities}<div class="empty">${mhpEsc(t.loading)}</div>` : `${activities}${playing}${mhxBrowseBar(this, t)}${strips || `<div class="empty">${mhpEsc(t.nothing_here)}</div>`}`;
     }
     return `${this._seerrNote(d, t)}${content}`;
   }
