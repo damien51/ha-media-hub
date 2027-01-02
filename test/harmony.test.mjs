@@ -15,7 +15,7 @@ const setup = (hub, more = {}) => {
   const states = { [hub.entity_id]: hub, ...more.states };
   const entities = { [hub.entity_id]: { platform: "harmony" }, ...more.entities };
   const callService = more.callService || (async (...args) => calls.push(args));
-  return { calls, toasts: [], _hass: { states, entities, callService }, _busy: new Set(), _render() {}, _t: () => t, _toastShow(text) { this.toasts.push(text); } };
+  return { calls, toasts: [], _hass: { states, entities, callService }, _busy: new Set(), _drawActivities() {}, _t: () => t, _toastShow(text) { this.toasts.push(text); } };
 };
 const chips = (html) => [...html.matchAll(/<button[^>]*data-value="([^"]*)"[^>]*>/g)].map((m) => ({ name: m[1], on: m[0].includes('class="chip on'), busy: m[0].includes("aria-busy"), disabled: m[0].includes(" disabled") }));
 

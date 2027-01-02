@@ -129,6 +129,7 @@ export var MHP_STYLES = `
   .chip:disabled { opacity: .55; cursor: default; }
   .chip .n { font-size: 11px; color: var(--secondary-text-color); }
   .chip .ic { width: 16px; height: 16px; }
+  .activities-box { display: contents; }
   .activities .chip { min-height: 40px; padding-inline: 16px; max-width: 100%; overflow-wrap: anywhere; }
   .list { display: flex; flex-direction: column; gap: 6px; }
   .row { --c: var(--ok); display: grid; grid-template-columns: 44px minmax(0, 2fr) minmax(0, 1fr) auto; align-items: center; gap: 12px;

@@ -61,7 +61,7 @@ export const mhaStart = async (panel, id, name) => {
   if (!hub || panel._busy.has(key) || (hub.state === "on" && hub.attributes.current_activity === name)) return;
   panel._activity = { ...panel._activity, [id]: name };
   panel._busy.add(key);
-  panel._render();
+  panel._drawActivities();
   try {
     if (name === MHA_OFF) await panel._hass.callService("remote", "turn_off", { entity_id: id });
     else await panel._hass.callService("remote", "turn_on", { entity_id: id, activity: name });
@@ -69,6 +69,6 @@ export const mhaStart = async (panel, id, name) => {
     panel._toastShow(`${panel._t().error}: ${err?.message || err}`);
   } finally {
     panel._busy.delete(key);
-    panel._render();
+    panel._drawActivities();
   }
 };

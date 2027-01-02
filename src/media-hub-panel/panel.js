@@ -210,7 +210,7 @@ export class MediaHubPanel extends HTMLElement {
     } else if (dark !== this._darkLook) {
       this._darkLook = dark;
       this._render();
-    } else if (activity && this._tab === "home") this._render();
+    } else if (activity) this._drawActivities();
   }
 
   /** Drawn in English until its language file is in (scripts/i18n-split.mjs), then again in that language. */
@@ -1043,6 +1043,16 @@ export class MediaHubPanel extends HTMLElement {
   // horizontal scroll (by its data-row), the drawer's scroll and the focused field (by its data-* key) with its caret —
   // a state refresh (a stream's progress, every minute) or a season ticked must not throw them back to the start.
   // A part with a list being picked from waits for the next update.
+  /** The Harmony Hub's activities, in their own box of Home: the rest of the page stays as it is. */
+  _drawActivities() {
+    const box = this.shadowRoot.querySelector(".activities-box");
+    if (!box) return;
+    // A new box (the body was written again) is empty, whatever was last drawn.
+    if (box !== this._activitiesBox) this._parts.delete(".activities-box");
+    this._activitiesBox = box;
+    this._set(".activities-box", mhaActivities(this, this._t()));
+  }
+
   _set(selector, html) {
     if (this._parts.get(selector) === html) return;
     const el = this.shadowRoot.querySelector(selector);
@@ -1226,6 +1236,7 @@ export class MediaHubPanel extends HTMLElement {
     const active = this.shadowRoot.activeElement;
     const editing = this._tab === "settings" && (Object.keys(this._draft).length > 0 || (active && /^(INPUT|SELECT)$/.test(active.tagName)));
     if (!(fromLoad && editing)) this._set(".body", body);
+    this._drawActivities();
     // The search field is drawn once and never rewritten, so that it keeps its focus and what is typed in it.
     const bar = this.shadowRoot.querySelector(".searchbar");
     bar.hidden = !(this._tab === "home" && d?.seerr?.configured);
@@ -1332,7 +1343,8 @@ export class MediaHubPanel extends HTMLElement {
   _home(d, t) {
     const sessions = d.streams?.sessions || [];
     const playing = sessions.length ? `<section class="row-block"><div class="row-head"><h2>${mhpEsc(t.row_playing)}</h2></div><div class="sessions">${sessions.map((s) => this._session(s, t)).join("")}</div></section>` : "";
-    const activities = mhaActivities(this, t);
+    // Drawn apart (_drawActivities): a hub's news must not write the posters again.
+    const activities = `<div class="activities-box"></div>`;
     if (!d.seerr?.configured) return `${this._seerrNote(d, t)}${activities}${playing}`;
     let content;
     const r = this._results;
