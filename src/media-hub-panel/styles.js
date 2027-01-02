@@ -131,6 +131,7 @@ export var MHP_STYLES = `
   .chip .ic { width: 16px; height: 16px; }
   .activities-box { display: contents; }
   .hub-head { min-height: 40px; }
+  .hub-off { min-height: 40px; display: flex; align-items: center; }
   .hub-head h2 { min-width: 0; overflow-wrap: anywhere; }
   .hub-head .chip { flex: none; min-height: 40px; padding-inline: 14px; }
   .activities .chip { min-height: 40px; padding-inline: 16px; max-width: 100%; overflow-wrap: anywhere; }

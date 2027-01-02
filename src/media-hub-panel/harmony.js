@@ -31,7 +31,7 @@ const mhaHub = (panel, hub, title, t) => {
   const a = hub.attributes;
   // "Turn off" comes and goes beside the title: the row keeps its height, so nothing moves under it.
   const head = (off = "") => `<div class="row-head hub-head"><h2>${mhpEsc(title)}</h2>${off}</div>`;
-  if (hub.state === "unavailable") return `<section class="row-block">${head()}<p class="text">${mhpEsc(t.activity_offline)}</p></section>`;
+  if (hub.state === "unavailable") return `<section class="row-block">${head()}<p class="text hub-off">${mhpEsc(t.activity_offline)}</p></section>`;
   const names = Array.isArray(a.activity_list) ? a.activity_list : [];
   if (!names.length) return "";
   const asked = panel._busy.has(mhaBusyKey(id)) ? panel._activity?.[id] : undefined;
