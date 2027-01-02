@@ -1,5 +1,5 @@
 // Home's activities of a Logitech Harmony Hub, read live from its remote entity (Home Assistant's Harmony integration):
-// the current one is outlined, a tap starts another, "Turn off" ends it. One line per hub.
+// the current one is outlined, a tap starts another, "Turn off" beside the title ends it. One line per hub.
 import { mhpEsc, mhpFill, mhpIcon } from "./base.js";
 
 // What the hub calls having no activity.
@@ -29,8 +29,9 @@ const mhaBusyKey = (id) => `activity:${id}`;
 const mhaHub = (panel, hub, title, t) => {
   const id = hub.entity_id;
   const a = hub.attributes;
-  const head = `<div class="row-head"><h2>${mhpEsc(title)}</h2></div>`;
-  if (hub.state === "unavailable") return `<section class="row-block">${head}<p class="text">${mhpEsc(t.activity_offline)}</p></section>`;
+  // "Turn off" comes and goes beside the title: the row keeps its height, so nothing moves under it.
+  const head = (off = "") => `<div class="row-head hub-head"><h2>${mhpEsc(title)}</h2>${off}</div>`;
+  if (hub.state === "unavailable") return `<section class="row-block">${head()}<p class="text">${mhpEsc(t.activity_offline)}</p></section>`;
   const names = Array.isArray(a.activity_list) ? a.activity_list : [];
   if (!names.length) return "";
   const asked = panel._busy.has(mhaBusyKey(id)) ? panel._activity?.[id] : undefined;
@@ -44,7 +45,7 @@ const mhaHub = (panel, hub, title, t) => {
   };
   const active = hub.state === "on" || (starting && starting !== MHA_OFF);
   const off = active || starting === MHA_OFF ? chip(MHA_OFF, t.activity_off, "power", false) : "";
-  return `<section class="row-block">${head}<div class="chips activities">${names.map((n) => chip(n, n, "", hub.state === "on" && a.current_activity === n)).join("")}${off}</div></section>`;
+  return `<section class="row-block">${head(off)}<div class="chips activities">${names.map((n) => chip(n, n, "", hub.state === "on" && a.current_activity === n)).join("")}</div></section>`;
 };
 
 export const mhaActivities = (panel, t) => {

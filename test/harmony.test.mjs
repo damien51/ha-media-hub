@@ -34,11 +34,11 @@ test("the hub off, then on an activity, then starting one", () => {
   const off = mhaActivities(setup(remote("off")), t);
   assert.deepEqual(chips(off).map((c) => [c.name, c.on]), [["Cinema", false], ["TV &amp; radio", false]]);
   const on = chips(mhaActivities(setup(remote("on", { current_activity: "Cinema" })), t));
-  assert.deepEqual(on.map((c) => [c.name, c.on, c.busy]), [["Cinema", true, false], ["TV &amp; radio", false, false], ["PowerOff", false, false]]);
+  assert.deepEqual(on.map((c) => [c.name, c.on, c.busy]), [["PowerOff", false, false], ["Cinema", true, false], ["TV &amp; radio", false, false]]);
   const starting = chips(mhaActivities(setup(remote("on", { current_activity: "Cinema", activity_starting: "Cinema" })), t));
-  assert.deepEqual(starting.map((c) => [c.name, c.busy]), [["Cinema", true], ["TV &amp; radio", false], ["PowerOff", false]]);
+  assert.deepEqual(starting.map((c) => [c.name, c.busy]), [["PowerOff", false], ["Cinema", true], ["TV &amp; radio", false]]);
   const stopping = chips(mhaActivities(setup(remote("off", { activity_starting: "PowerOff" })), t));
-  assert.deepEqual(stopping.at(-1), { name: "PowerOff", on: false, busy: true, disabled: false });
+  assert.deepEqual(stopping[0], { name: "PowerOff", on: false, busy: true, disabled: false });
 });
 
 test("a hub that can't be reached says so, several hubs are named", () => {

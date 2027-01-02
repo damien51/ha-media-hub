@@ -130,6 +130,9 @@ export var MHP_STYLES = `
   .chip .n { font-size: 11px; color: var(--secondary-text-color); }
   .chip .ic { width: 16px; height: 16px; }
   .activities-box { display: contents; }
+  .hub-head { min-height: 40px; }
+  .hub-head h2 { min-width: 0; overflow-wrap: anywhere; }
+  .hub-head .chip { flex: none; min-height: 40px; padding-inline: 14px; }
   .activities .chip { min-height: 40px; padding-inline: 16px; max-width: 100%; overflow-wrap: anywhere; }
   .list { display: flex; flex-direction: column; gap: 6px; }
   .row { --c: var(--ok); display: grid; grid-template-columns: 44px minmax(0, 2fr) minmax(0, 1fr) auto; align-items: center; gap: 12px;
